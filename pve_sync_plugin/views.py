@@ -6,7 +6,6 @@ from django.db.models import Count, Q
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.utils import timezone
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
@@ -79,7 +78,7 @@ from .tables import (
     VeeamServerConfigTable,
     VmProvisioningLogTable,
 )
-from .backup_alerts import monitored_vms, pbs_alert_count, veeam_alert_count, veeam_alert_q
+from .backup_alerts import monitored_vms, pbs_alert_count, pbs_cadence_overdue_q, veeam_alert_count, veeam_alert_q
 from .tasks import enqueue_webhook_event
 from .utils import get_plugin_config, get_threshold
 from .view_helpers import (
@@ -100,12 +99,12 @@ class DashboardView(PermissionRequiredMixin, View):
 
     def get(self, request):
         clusters = PveClusterConfig.objects.filter(enabled=True).select_related("netbox_cluster", "netbox_site")
-        pbs_overdue_days = get_threshold("backup_overdue_days_pbs")
-        pbs_stale = Q(backup_statuses__last_backup__isnull=True)
-        if pbs_overdue_days:
-            pbs_stale |= Q(
-                backup_statuses__last_backup__lt=timezone.now() - timezone.timedelta(days=pbs_overdue_days)
-            )
+        pbs_overdue_days_daily = get_threshold("backup_overdue_days_pbs_daily")
+        pbs_overdue_days_weekly = get_threshold("backup_overdue_days_pbs")
+        pbs_overdue_days_monthly = get_threshold("backup_overdue_days_pbs_monthly")
+        pbs_stale = Q(backup_statuses__last_backup__isnull=True) | pbs_cadence_overdue_q(
+            vm_prefix="backup_statuses__vm__", status_prefix="backup_statuses__"
+        )
         # Overdue counts only cover VMs monitored for PBS backups.
         pbs_stale &= Q(backup_statuses__vm__in=monitored_vms("pbs").values("pk"))
         pbs_servers = PbsServerConfig.objects.filter(enabled=True).select_related(
@@ -197,7 +196,9 @@ class DashboardView(PermissionRequiredMixin, View):
             "pbs_servers": pbs_servers,
             "veeam_servers": veeam_servers,
             "veeam_backup_alerts": veeam_backup_alerts,
-            "pbs_overdue_days": pbs_overdue_days,
+            "pbs_overdue_days_daily": pbs_overdue_days_daily,
+            "pbs_overdue_days_weekly": pbs_overdue_days_weekly,
+            "pbs_overdue_days_monthly": pbs_overdue_days_monthly,
             "backup_watch_tag": get_plugin_config("backup_watch_tag", ""),
             "veeam_overdue_days": veeam_overdue_days,
             "total_nodes": total_nodes,

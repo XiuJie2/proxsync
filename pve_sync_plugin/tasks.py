@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from .choices import BackupStatusChoices
 from .models import PveClusterConfig, PveSyncJob, PveWebhookEvent
-from .utils import get_plugin_config, get_threshold
+from .utils import get_plugin_config, get_threshold, pbs_overdue_days_for_vm
 
 logger = logging.getLogger(__name__)
 
@@ -703,7 +703,7 @@ def _apply_pbs_backup_status(backup_records, snapshot_lookup=None, server=None, 
         # Only update if this backup is newer than what is stored
         if last_backup and (status_obj.last_backup is None or last_backup > status_obj.last_backup):
             age_days = (timezone.now() - last_backup).days
-            overdue_days = get_threshold("backup_overdue_days_pbs")
+            overdue_days = pbs_overdue_days_for_vm(vm)
             if not size and snapshot_lookup is not None:
                 if snapshot is None:
                     snapshot = snapshot_lookup(info)

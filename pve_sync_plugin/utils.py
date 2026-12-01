@@ -6,6 +6,7 @@ PVE Sync Plugin Utilities
 import os
 
 from django.core.cache import cache
+from django.db.models import Q
 
 
 _SETTINGS_CACHE_KEY = "pve_sync_plugin:settings"
@@ -89,12 +90,69 @@ def clear_plugin_config_cache():
 
 # Defaults for the backup-monitoring thresholds editable on the Settings page.
 BACKUP_THRESHOLD_DEFAULTS = {
+    "backup_overdue_days_pbs_daily": 1,
     "backup_overdue_days_pbs": 7,
+    "backup_overdue_days_pbs_monthly": 31,
     "backup_overdue_days_veeam": 7,
     "veeam_job_not_run_hours": 26,
     "veeam_repo_free_percent": 10,
     "sync_failure_alert_count": 2,
 }
+
+# A PBS-monitored VM's required backup cadence, by tag field on PbsServerConfig
+# (each server names its own daily/weekly/monthly tag) and the matching
+# overdue-days setting (global). Checked in this order — a VM tagged for more
+# than one cadence counts as the tightest one. Mirrors VEEAM_JOB_PERIODS, but
+# the tags are admin-configured per PBS server rather than parsed from a name.
+PBS_CADENCE_FIELDS = (
+    ("backup_tag_daily", "backup_overdue_days_pbs_daily"),
+    ("backup_tag_weekly", "backup_overdue_days_pbs"),
+    ("backup_tag_monthly", "backup_overdue_days_pbs_monthly"),
+)
+
+
+def tags_match_q(tags, field="name__iexact"):
+    """Q matching any of ``tags`` (case-insensitive) on ``field`` (a lookup
+    path ending in a tag-name comparison, e.g. "name__iexact" directly on a
+    TaggableManager queryset, or "tags__name__iexact" through a relation)."""
+    q = Q(pk__in=[])
+    for tag in tags:
+        q |= Q(**{field: tag})
+    return q
+
+
+def pbs_cadence_tag_values(tag_field):
+    """Distinct, non-blank values of ``tag_field`` (one of the field names in
+    PBS_CADENCE_FIELDS) across enabled PBS servers — each server can name its
+    own daily/weekly/monthly tag."""
+    from .models import PbsServerConfig
+
+    return set(
+        PbsServerConfig.objects.filter(enabled=True)
+        .exclude(**{tag_field: ""})
+        .values_list(tag_field, flat=True)
+    )
+
+
+def pbs_cadence_field_for_vm(vm):
+    """Which cadence tag field (backup_tag_daily/_weekly/_monthly) covers
+    ``vm``, tightest cadence first; None if no configured tag matches."""
+    for tag_field, _ in PBS_CADENCE_FIELDS:
+        tags = pbs_cadence_tag_values(tag_field)
+        if tags and vm.tags.filter(tags_match_q(tags)).exists():
+            return tag_field
+    return None
+
+
+def pbs_overdue_days_for_vm(vm):
+    """Days without a PBS backup before ``vm`` counts as overdue, based on
+    whether it carries a daily, weekly or monthly cadence tag (None = not
+    checked, no configured tag matches)."""
+    field = pbs_cadence_field_for_vm(vm)
+    if not field:
+        return None
+    days_key = dict(PBS_CADENCE_FIELDS)[field]
+    return get_threshold(days_key)
 
 
 def get_threshold(key):

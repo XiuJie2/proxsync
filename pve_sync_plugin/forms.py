@@ -89,11 +89,14 @@ class PvePluginSettingsForm(NetBoxModelForm):
             "webhook_secret": "HMAC shared secret for PVE webhook signature verification",
             "backup_watch_tag": (
                 "VM tag that opts a VM into PBS backup-overdue monitoring (case-insensitive). "
-                "Leave blank to disable PBS backup-overdue alerts. Veeam does not use this tag."
+                "A VM also needs the daily/weekly/monthly tag configured on one of its PBS "
+                "servers' own edit pages to actually be monitored. Leave blank to disable "
+                "PBS backup-overdue alerts. Veeam does not use this tag."
             ),
             "backup_ignore_tag": (
                 "VM tag that excludes a VM from PBS backup-overdue checks "
-                "(case-insensitive) — for VMs that don't need backups. Veeam does not use this tag."
+                "(case-insensitive) — for VMs that don't need backups. Takes priority "
+                "over the daily/weekly/monthly tags. Veeam does not use this tag."
             ),
             "state_db_path": "Path to SQLite state database for incremental sync",
             "sync_failure_alert_count": "PBS / Veeam 同步連續失敗幾次就告警，恢復後會再通知一次（0 = 不告警）",
@@ -129,12 +132,21 @@ class PbsBackupSettingsForm(_BackupSettingsForm):
 
     class Meta:
         model = PvePluginSettings
-        fields = ("backup_clusters_pbs", "backup_overdue_days_pbs")
+        fields = (
+            "backup_clusters_pbs",
+            "backup_overdue_days_pbs_daily",
+            "backup_overdue_days_pbs",
+            "backup_overdue_days_pbs_monthly",
+        )
         labels = {
-            "backup_overdue_days_pbs": "備份逾期天數",
+            "backup_overdue_days_pbs_daily": "每日備份逾期天數",
+            "backup_overdue_days_pbs": "每週備份逾期天數",
+            "backup_overdue_days_pbs_monthly": "每月備份逾期天數",
         }
         help_texts = {
-            "backup_overdue_days_pbs": "PBS 超過幾天沒有新備份視為逾期（0 = 不檢查）",
+            "backup_overdue_days_pbs_daily": "標記每日標籤的 VM，超過幾天沒有新備份視為逾期（0 = 不檢查）",
+            "backup_overdue_days_pbs": "標記每週標籤的 VM，超過幾天沒有新備份視為逾期（0 = 不檢查）",
+            "backup_overdue_days_pbs_monthly": "標記每月標籤的 VM，超過幾天沒有新備份視為逾期（0 = 不檢查）",
         }
 
 
@@ -306,11 +318,31 @@ class PbsServerConfigForm(NetBoxModelForm):
             "netbox_device",
             "enabled",
             "sync_schedule",
+            "backup_tag_daily",
+            "backup_tag_weekly",
+            "backup_tag_monthly",
         )
+        labels = {
+            "backup_tag_daily": "每日備份標籤",
+            "backup_tag_weekly": "每週備份標籤",
+            "backup_tag_monthly": "每月備份標籤",
+        }
         help_texts = {
             "sync_schedule": (
                 "For reference only. Use a crontab or systemd timer to run "
                 "PBS sync at the desired interval."
+            ),
+            "backup_tag_daily": (
+                "VM 標籤：與 Settings 頁的監控標籤同時存在時，此 VM 需要每日備份"
+                "（每日檢查、提醒一次）"
+            ),
+            "backup_tag_weekly": (
+                "VM 標籤：與 Settings 頁的監控標籤同時存在時，此 VM 需要每週備份"
+                "（每週檢查、提醒一次）"
+            ),
+            "backup_tag_monthly": (
+                "VM 標籤：與 Settings 頁的監控標籤同時存在時，此 VM 需要每月備份"
+                "（每月檢查、提醒一次）"
             ),
         }
 

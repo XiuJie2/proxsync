@@ -1,6 +1,12 @@
 """Backup-overdue alerts. PBS and Veeam are checked independently: PBS covers
-VMs with the watch tag (minus the ignore tag), Veeam every VM it backs up
-(overdue days follow the job name, e.g. Everyday); neither looks at the other.
+VMs with the watch tag plus a daily, weekly or monthly cadence tag (minus the
+ignore tag), Veeam every VM it backs up (overdue days follow the job name,
+e.g. Everyday); neither looks at the other.
+
+Each PBS server names its own daily/weekly/monthly cadence tag (configurable
+on that server's edit page); a VM's cadence tag sets both its overdue
+threshold (global, on the PBS backup settings page) and how often it is
+reminded — see PBS_CADENCE_FIELDS in utils.py.
 
 PBS alerts are sent after a PBS sync and Veeam alerts after a Veeam sync.
 The Dashboard counts use the same queries, so the numbers it shows are the
@@ -16,12 +22,35 @@ from django.core.cache import cache
 from django.db.models import Q
 from django.utils import timezone
 
-from .utils import VEEAM_JOB_PERIODS, get_plugin_config, get_threshold, send_backup_alert
+from .utils import (
+    PBS_CADENCE_FIELDS,
+    VEEAM_JOB_PERIODS,
+    get_plugin_config,
+    get_threshold,
+    pbs_cadence_field_for_vm,
+    pbs_cadence_tag_values,
+    send_backup_alert,
+    tags_match_q,
+)
 
 logger = logging.getLogger(__name__)
 
-# A VM is reminded at most once in this window, however many syncs run.
+# A VM is reminded at most once in this window, however many syncs run — the
+# daily-cadence interval. Weekly/monthly-cadence PBS VMs use the longer
+# intervals below instead (see _pbs_alert_interval / _PBS_CADENCE_INTERVALS).
 ALERT_INTERVAL = datetime.timedelta(hours=20)
+WEEKLY_ALERT_INTERVAL = datetime.timedelta(days=6)
+MONTHLY_ALERT_INTERVAL = datetime.timedelta(days=28)
+_PBS_CADENCE_INTERVALS = {
+    "backup_tag_daily": ALERT_INTERVAL,
+    "backup_tag_weekly": WEEKLY_ALERT_INTERVAL,
+    "backup_tag_monthly": MONTHLY_ALERT_INTERVAL,
+}
+_PBS_CADENCE_LABELS = {
+    "backup_tag_daily": "每日",
+    "backup_tag_weekly": "每週",
+    "backup_tag_monthly": "每月",
+}
 # Telegram allows about 20 messages a minute in a group.
 _SEND_GAP_SECONDS = 3
 # Leading icon of each product's alerts, so PBS and Veeam can be told apart.
@@ -29,10 +58,11 @@ _PRODUCT_ICONS = {"PBS": "🟠", "Veeam": "🟢"}
 
 
 def monitored_vms(kind=None):
-    """VMs monitored for backups. PBS: VMs with the watch tag and without the
-    ignore tag. Veeam: every VM (the tags are PBS-only). With ``kind`` ("pbs"
-    or "veeam"), only VMs in the clusters chosen on that product's backup
-    settings page (none chosen = all clusters)."""
+    """VMs monitored for backups. PBS: VMs with the watch tag and with a
+    daily, weekly or monthly cadence tag (as configured on any enabled PBS
+    server), minus the ignore tag. Veeam: every VM (the tags are PBS-only).
+    With ``kind`` ("pbs" or "veeam"), only VMs in the clusters chosen on that
+    product's backup settings page (none chosen = all clusters)."""
     from virtualization.models import VirtualMachine
 
     from .models import PvePluginSettings
@@ -40,9 +70,14 @@ def monitored_vms(kind=None):
     qs = VirtualMachine.objects.all()
     if kind != "veeam":
         watch_tag = get_plugin_config("backup_watch_tag", "")
-        if not watch_tag:
+        cadence_tags = set()
+        for tag_field, _ in PBS_CADENCE_FIELDS:
+            cadence_tags |= pbs_cadence_tag_values(tag_field)
+        if not watch_tag or not cadence_tags:
             return VirtualMachine.objects.none()
-        qs = qs.filter(tags__name__iexact=watch_tag)
+        qs = qs.filter(tags__name__iexact=watch_tag).filter(
+            tags_match_q(cadence_tags, field="tags__name__iexact")
+        )
         ignore_tag = get_plugin_config("backup_ignore_tag", "")
         if ignore_tag:
             qs = qs.exclude(tags__name__iexact=ignore_tag)
@@ -55,21 +90,33 @@ def monitored_vms(kind=None):
     return qs.distinct()
 
 
-def _cutoff(key):
-    days = get_threshold(key)
-    return (timezone.now() - datetime.timedelta(days=days)) if days else None
+def pbs_cadence_overdue_q(vm_prefix="", status_prefix=""):
+    """Q for a PBS backup older than its VM's cadence threshold (daily,
+    weekly or monthly tag, as configured on any enabled PBS server); VMs with
+    none of the tags never match here. ``vm_prefix`` reaches the VM's tags
+    and ``status_prefix`` the backup status's ``last_backup`` field, both
+    relative to the queryset's model."""
+    now = timezone.now()
+    q = Q(pk__in=[])
+    for tag_field, days_key in PBS_CADENCE_FIELDS:
+        tags = pbs_cadence_tag_values(tag_field)
+        days = get_threshold(days_key)
+        if not tags or not days:
+            continue
+        cutoff = now - datetime.timedelta(days=days)
+        q |= tags_match_q(tags, field=f"{vm_prefix}tags__name__iexact") & Q(
+            **{f"{status_prefix}last_backup__lt": cutoff}
+        )
+    return q
 
 
 def pbs_alert_q(prefix=""):
     """Q (on VirtualMachine, or on a model reaching it via ``prefix``) for VMs
     whose PBS backup is overdue or which have never been backed up by PBS."""
-    q = Q(**{f"{prefix}pve_backup_status__isnull": True}) | Q(
+    never = Q(**{f"{prefix}pve_backup_status__isnull": True}) | Q(
         **{f"{prefix}pve_backup_status__last_backup__isnull": True}
     )
-    cutoff = _cutoff("backup_overdue_days_pbs")
-    if cutoff:
-        q |= Q(**{f"{prefix}pve_backup_status__last_backup__lt": cutoff})
-    return q
+    return never | pbs_cadence_overdue_q(vm_prefix=prefix, status_prefix=f"{prefix}pve_backup_status__")
 
 
 def veeam_stale_q(prefix=""):
@@ -131,11 +178,19 @@ def _cluster_labels():
     return dict(PveClusterConfig.objects.values_list("netbox_cluster_id", "name"))
 
 
+def _pbs_alert_interval(vm):
+    """How often an overdue PBS VM is reminded again: once a day/week/month
+    for the matching cadence tag (default: daily)."""
+    field = pbs_cadence_field_for_vm(vm)
+    return _PBS_CADENCE_INTERVALS.get(field, ALERT_INTERVAL)
+
+
 def _send_per_vm(kind, product, items):
     """Send one message per VM in ``items`` ([(vm, [problem, ...], signature)]).
-    A VM is reminded again after ALERT_INTERVAL, or at once when its problem
-    changes (a different ``signature``, e.g. a new failed run). Returns the
-    number of VMs reminded."""
+    A VM is reminded again after its alert interval (daily for PBS VMs tagged
+    for daily backup, weekly for weekly, ALERT_INTERVAL for Veeam), or at once
+    when its problem changes (a different ``signature``, e.g. a new failed
+    run). Returns the number of VMs reminded."""
     labels = _cluster_labels()
     # Only PBS monitoring is limited to VMs with the watch tag.
     watch_tag = get_plugin_config("backup_watch_tag", "") if product == "PBS" else ""
@@ -160,7 +215,8 @@ def _send_per_vm(kind, product, items):
         )
         if send_backup_alert(text) is not True:
             continue
-        cache.set(key, signature, int(ALERT_INTERVAL.total_seconds()))
+        interval = _pbs_alert_interval(vm) if product == "PBS" else ALERT_INTERVAL
+        cache.set(key, signature, int(interval.total_seconds()))
         sent += 1
     return sent
 
@@ -170,11 +226,12 @@ def send_pbs_overdue_alerts():
     per VM. Returns the number of VMs reminded."""
     items = []
     for vm in pbs_alert_vms().order_by("name"):
+        cadence = _PBS_CADENCE_LABELS.get(pbs_cadence_field_for_vm(vm), "每週")
         status = getattr(vm, "pve_backup_status", None)
         if status is not None and status.last_backup:
-            problem = f"PBS：已 {status.backup_age_days} 天未備份"
+            problem = f"PBS（{cadence}）：已 {status.backup_age_days} 天未備份"
         else:
-            problem = "PBS：從未有備份記錄"
+            problem = f"PBS（{cadence}）：從未有備份記錄"
         items.append((vm, [problem], "pbs"))
     return _send_per_vm("pbs", "PBS", items)
 

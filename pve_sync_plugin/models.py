@@ -206,11 +206,11 @@ class PveBackupStatus(NetBoxModel):
 
     @property
     def is_stale(self):
-        from .utils import get_threshold
+        from .utils import pbs_overdue_days_for_vm
 
         if not self.last_backup:
             return True
-        days = get_threshold("backup_overdue_days_pbs")
+        days = pbs_overdue_days_for_vm(self.vm)
         return bool(days) and self.backup_age_days > days
 
 
@@ -258,11 +258,11 @@ class PbsBackupStatus(NetBoxModel):
 
     @property
     def is_stale(self):
-        from .utils import get_threshold
+        from .utils import pbs_overdue_days_for_vm
 
         if not self.last_backup:
             return True
-        days = get_threshold("backup_overdue_days_pbs")
+        days = pbs_overdue_days_for_vm(self.vm)
         return bool(days) and self.backup_age_days > days
 
 
@@ -334,15 +334,26 @@ class PvePluginSettings(SecretMaskMixin, NetBoxModel):
 
     backup_watch_tag = models.CharField(
         max_length=50, default="0N", blank=True,
-        help_text="VM 標籤：有此標籤的 VM 才會被監控備份逾期（留空則停用備份逾期監控）",
+        help_text=(
+            "VM 標籤：PBS 備份監控的必要標籤，須再搭配該 PBS 伺服器設定的每日/每週/每月標籤其中之一"
+            "才會被監控（留空則停用備份逾期監控）。每日/每週/每月標籤請到各 PBS 伺服器的設定頁編輯。"
+        ),
     )
     backup_ignore_tag = models.CharField(
         max_length=50, default="NO-Backup", blank=True,
-        help_text="VM 標籤：有此標籤的 VM 一律忽略備份逾期檢查（不需要備份）",
+        help_text="VM 標籤：有此標籤的 VM 一律忽略備份逾期檢查（不需要備份），優先於每日/每週/每月標籤",
+    )
+    backup_overdue_days_pbs_daily = models.PositiveIntegerField(
+        default=1,
+        help_text="每日備份 VM（監控標籤 + 每日標籤）超過幾天沒有新備份視為逾期（0 = 不檢查）",
     )
     backup_overdue_days_pbs = models.PositiveIntegerField(
         default=7,
-        help_text="PBS 超過幾天沒有新備份視為逾期（0 = 不檢查）",
+        help_text="每週備份 VM（監控標籤 + 每週標籤）超過幾天沒有新備份視為逾期（0 = 不檢查）",
+    )
+    backup_overdue_days_pbs_monthly = models.PositiveIntegerField(
+        default=31,
+        help_text="每月備份 VM（監控標籤 + 每月標籤）超過幾天沒有新備份視為逾期（0 = 不檢查）",
     )
     backup_overdue_days_veeam = models.PositiveIntegerField(
         default=7,
@@ -557,6 +568,18 @@ class PbsServerConfig(SecretMaskMixin, NetBoxModel):
         max_length=20,
         choices=SyncScheduleChoices,
         default=SyncScheduleChoices.DISABLED,
+    )
+    backup_tag_daily = models.CharField(
+        max_length=50, blank=True,
+        help_text="VM 標籤：與監控標籤（Settings 頁）同時存在時，此 VM 在本伺服器上需要每日備份",
+    )
+    backup_tag_weekly = models.CharField(
+        max_length=50, blank=True,
+        help_text="VM 標籤：與監控標籤（Settings 頁）同時存在時，此 VM 在本伺服器上需要每週備份",
+    )
+    backup_tag_monthly = models.CharField(
+        max_length=50, blank=True,
+        help_text="VM 標籤：與監控標籤（Settings 頁）同時存在時，此 VM 在本伺服器上需要每月備份",
     )
     last_sync = models.DateTimeField(null=True, blank=True)
     last_sync_status = models.CharField(max_length=20, blank=True)

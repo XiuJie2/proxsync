@@ -1,10 +1,7 @@
 """FilterSets for PVE Sync plugin models (used by list views and API)."""
 
-import datetime
-
 import django_filters
 from django.db.models import Q
-from django.utils import timezone
 
 from netbox.filtersets import NetBoxModelFilterSet
 
@@ -186,12 +183,10 @@ class PveBackupStatusFilterSet(NetBoxModelFilterSet):
 
 
 def _pbs_overdue_q():
-    from .utils import get_threshold
+    """Backups older than their VM's cadence threshold (daily/weekly tag)."""
+    from .backup_alerts import pbs_cadence_overdue_q
 
-    days = get_threshold("backup_overdue_days_pbs")
-    if not days:
-        return Q(pk__in=[])
-    return Q(last_backup__lt=timezone.now() - datetime.timedelta(days=days))
+    return pbs_cadence_overdue_q(vm_prefix="vm__", status_prefix="")
 
 
 class PbsBackupStatusFilterSet(NetBoxModelFilterSet):
