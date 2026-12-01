@@ -3,10 +3,11 @@ VMs with the watch tag plus a daily, weekly or monthly cadence tag (minus the
 ignore tag), Veeam every VM it backs up (overdue days follow the job name,
 e.g. Everyday); neither looks at the other.
 
-Each PBS server names its own daily/weekly/monthly cadence tag (configurable
-on that server's edit page); a VM's cadence tag sets both its overdue
-threshold (global, on the PBS backup settings page) and how often it is
-reminded — see PBS_CADENCE_FIELDS in utils.py.
+Each PBS server picks its own daily/weekly/monthly cadence tags (any number
+of them, via a NetBox tag selector on that server's edit page); a VM's
+cadence tag sets both its overdue threshold (global, on the PBS backup
+settings page) and how often it is reminded — see PBS_CADENCE_FIELDS in
+utils.py. A cadence with no tags selected on any server is never checked.
 
 PBS alerts are sent after a PBS sync and Veeam alerts after a Veeam sync.
 The Dashboard counts use the same queries, so the numbers it shows are the
@@ -28,9 +29,8 @@ from .utils import (
     get_plugin_config,
     get_threshold,
     pbs_cadence_field_for_vm,
-    pbs_cadence_tag_values,
+    pbs_cadence_tag_ids,
     send_backup_alert,
-    tags_match_q,
 )
 
 logger = logging.getLogger(__name__)
@@ -42,14 +42,14 @@ ALERT_INTERVAL = datetime.timedelta(hours=20)
 WEEKLY_ALERT_INTERVAL = datetime.timedelta(days=6)
 MONTHLY_ALERT_INTERVAL = datetime.timedelta(days=28)
 _PBS_CADENCE_INTERVALS = {
-    "backup_tag_daily": ALERT_INTERVAL,
-    "backup_tag_weekly": WEEKLY_ALERT_INTERVAL,
-    "backup_tag_monthly": MONTHLY_ALERT_INTERVAL,
+    "backup_tags_daily": ALERT_INTERVAL,
+    "backup_tags_weekly": WEEKLY_ALERT_INTERVAL,
+    "backup_tags_monthly": MONTHLY_ALERT_INTERVAL,
 }
 _PBS_CADENCE_LABELS = {
-    "backup_tag_daily": "每日",
-    "backup_tag_weekly": "每週",
-    "backup_tag_monthly": "每月",
+    "backup_tags_daily": "每日",
+    "backup_tags_weekly": "每週",
+    "backup_tags_monthly": "每月",
 }
 # Telegram allows about 20 messages a minute in a group.
 _SEND_GAP_SECONDS = 3
@@ -59,7 +59,7 @@ _PRODUCT_ICONS = {"PBS": "🟠", "Veeam": "🟢"}
 
 def monitored_vms(kind=None):
     """VMs monitored for backups. PBS: VMs with the watch tag and with a
-    daily, weekly or monthly cadence tag (as configured on any enabled PBS
+    daily, weekly or monthly cadence tag (as picked on any enabled PBS
     server), minus the ignore tag. Veeam: every VM (the tags are PBS-only).
     With ``kind`` ("pbs" or "veeam"), only VMs in the clusters chosen on that
     product's backup settings page (none chosen = all clusters)."""
@@ -70,14 +70,12 @@ def monitored_vms(kind=None):
     qs = VirtualMachine.objects.all()
     if kind != "veeam":
         watch_tag = get_plugin_config("backup_watch_tag", "")
-        cadence_tags = set()
+        cadence_tag_ids = set()
         for tag_field, _ in PBS_CADENCE_FIELDS:
-            cadence_tags |= pbs_cadence_tag_values(tag_field)
-        if not watch_tag or not cadence_tags:
+            cadence_tag_ids |= pbs_cadence_tag_ids(tag_field)
+        if not watch_tag or not cadence_tag_ids:
             return VirtualMachine.objects.none()
-        qs = qs.filter(tags__name__iexact=watch_tag).filter(
-            tags_match_q(cadence_tags, field="tags__name__iexact")
-        )
+        qs = qs.filter(tags__name__iexact=watch_tag).filter(tags__pk__in=cadence_tag_ids)
         ignore_tag = get_plugin_config("backup_ignore_tag", "")
         if ignore_tag:
             qs = qs.exclude(tags__name__iexact=ignore_tag)
@@ -92,19 +90,19 @@ def monitored_vms(kind=None):
 
 def pbs_cadence_overdue_q(vm_prefix="", status_prefix=""):
     """Q for a PBS backup older than its VM's cadence threshold (daily,
-    weekly or monthly tag, as configured on any enabled PBS server); VMs with
+    weekly or monthly tag, as picked on any enabled PBS server); VMs with
     none of the tags never match here. ``vm_prefix`` reaches the VM's tags
     and ``status_prefix`` the backup status's ``last_backup`` field, both
     relative to the queryset's model."""
     now = timezone.now()
     q = Q(pk__in=[])
     for tag_field, days_key in PBS_CADENCE_FIELDS:
-        tags = pbs_cadence_tag_values(tag_field)
+        tag_ids = pbs_cadence_tag_ids(tag_field)
         days = get_threshold(days_key)
-        if not tags or not days:
+        if not tag_ids or not days:
             continue
         cutoff = now - datetime.timedelta(days=days)
-        q |= tags_match_q(tags, field=f"{vm_prefix}tags__name__iexact") & Q(
+        q |= Q(**{f"{vm_prefix}tags__pk__in": tag_ids}) & Q(
             **{f"{status_prefix}last_backup__lt": cutoff}
         )
     return q

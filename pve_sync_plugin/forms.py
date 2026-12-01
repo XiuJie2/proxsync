@@ -6,6 +6,7 @@ from netbox.forms import NetBoxModelForm, NetBoxModelFilterSetForm
 from utilities.forms.fields import DynamicModelChoiceField, DynamicModelMultipleChoiceField
 
 from dcim.models import Device, Site
+from extras.models import Tag
 from virtualization.models import Cluster, ClusterType, VirtualMachine
 
 from .choices import (
@@ -303,6 +304,33 @@ class PbsServerConfigForm(NetBoxModelForm):
         label="NetBox Device",
         help_text="這台 PBS 的實體設備；留空時同步會依節點名稱自動尋找並關聯",
     )
+    backup_tags_daily = DynamicModelMultipleChoiceField(
+        queryset=Tag.objects.all(),
+        required=False,
+        label="每日備份標籤",
+        help_text=(
+            "VM 標籤（可複選，與 NetBox 標籤連動）：與 Settings 頁的監控標籤同時存在時，"
+            "此 VM 需要每日備份（每日檢查、提醒一次）；未選標籤則不檢查每日備份"
+        ),
+    )
+    backup_tags_weekly = DynamicModelMultipleChoiceField(
+        queryset=Tag.objects.all(),
+        required=False,
+        label="每週備份標籤",
+        help_text=(
+            "VM 標籤（可複選，與 NetBox 標籤連動）：與 Settings 頁的監控標籤同時存在時，"
+            "此 VM 需要每週備份（每週檢查、提醒一次）；未選標籤則不檢查每週備份"
+        ),
+    )
+    backup_tags_monthly = DynamicModelMultipleChoiceField(
+        queryset=Tag.objects.all(),
+        required=False,
+        label="每月備份標籤",
+        help_text=(
+            "VM 標籤（可複選，與 NetBox 標籤連動）：與 Settings 頁的監控標籤同時存在時，"
+            "此 VM 需要每月備份（每月檢查、提醒一次）；未選標籤則不檢查每月備份"
+        ),
+    )
 
     class Meta:
         model = PbsServerConfig
@@ -318,31 +346,14 @@ class PbsServerConfigForm(NetBoxModelForm):
             "netbox_device",
             "enabled",
             "sync_schedule",
-            "backup_tag_daily",
-            "backup_tag_weekly",
-            "backup_tag_monthly",
+            "backup_tags_daily",
+            "backup_tags_weekly",
+            "backup_tags_monthly",
         )
-        labels = {
-            "backup_tag_daily": "每日備份標籤",
-            "backup_tag_weekly": "每週備份標籤",
-            "backup_tag_monthly": "每月備份標籤",
-        }
         help_texts = {
             "sync_schedule": (
                 "For reference only. Use a crontab or systemd timer to run "
                 "PBS sync at the desired interval."
-            ),
-            "backup_tag_daily": (
-                "VM 標籤：與 Settings 頁的監控標籤同時存在時，此 VM 需要每日備份"
-                "（每日檢查、提醒一次）"
-            ),
-            "backup_tag_weekly": (
-                "VM 標籤：與 Settings 頁的監控標籤同時存在時，此 VM 需要每週備份"
-                "（每週檢查、提醒一次）"
-            ),
-            "backup_tag_monthly": (
-                "VM 標籤：與 Settings 頁的監控標籤同時存在時，此 VM 需要每月備份"
-                "（每月檢查、提醒一次）"
             ),
         }
 

@@ -260,7 +260,7 @@
               <td class="text-center">
                 <a href="{% url 'plugins:pve_sync_plugin:pbsbackupstatus_list' %}?server_id={{ pbs.pk }}" class="fw-semibold" title="查看此伺服器備份的 VM">{{ pbs.vm_count }}</a>
                 {% if pbs.vm_stale_count %}
-                  <br><a href="{% url 'plugins:pve_sync_plugin:pbsbackupstatus_list' %}?server_id={{ pbs.pk }}&stale=true&monitored=true" class="badge text-bg-warning text-decoration-none" title="標記 {{ backup_watch_tag }}（每日：{{ pbs.backup_tag_daily|default:'—' }} / 每週：{{ pbs.backup_tag_weekly|default:'—' }} / 每月：{{ pbs.backup_tag_monthly|default:'—' }}）的 VM 在此伺服器上的備份已逾期">
+                  <br><a href="{% url 'plugins:pve_sync_plugin:pbsbackupstatus_list' %}?server_id={{ pbs.pk }}&stale=true&monitored=true" class="badge text-bg-warning text-decoration-none" title="標記 {{ backup_watch_tag }}（每日：{{ pbs.backup_tags_daily_display }} / 每週：{{ pbs.backup_tags_weekly_display }} / 每月：{{ pbs.backup_tags_monthly_display }}）的 VM 在此伺服器上的備份已逾期">
                     <i class="mdi mdi-alert-circle"></i> {{ pbs.vm_stale_count }} 台逾期
                   </a>
                 {% elif pbs.vm_count %}

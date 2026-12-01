@@ -569,17 +569,26 @@ class PbsServerConfig(SecretMaskMixin, NetBoxModel):
         choices=SyncScheduleChoices,
         default=SyncScheduleChoices.DISABLED,
     )
-    backup_tag_daily = models.CharField(
-        max_length=50, blank=True,
-        help_text="VM 標籤：與監控標籤（Settings 頁）同時存在時，此 VM 在本伺服器上需要每日備份",
+    backup_tags_daily = models.ManyToManyField(
+        to="extras.Tag", related_name="+", blank=True,
+        help_text=(
+            "VM 標籤（可複選）：與監控標籤（Settings 頁）同時存在時，此 VM 在本伺服器上需要每日備份；"
+            "未選擇任何標籤則不檢查每日備份"
+        ),
     )
-    backup_tag_weekly = models.CharField(
-        max_length=50, blank=True,
-        help_text="VM 標籤：與監控標籤（Settings 頁）同時存在時，此 VM 在本伺服器上需要每週備份",
+    backup_tags_weekly = models.ManyToManyField(
+        to="extras.Tag", related_name="+", blank=True,
+        help_text=(
+            "VM 標籤（可複選）：與監控標籤（Settings 頁）同時存在時，此 VM 在本伺服器上需要每週備份；"
+            "未選擇任何標籤則不檢查每週備份"
+        ),
     )
-    backup_tag_monthly = models.CharField(
-        max_length=50, blank=True,
-        help_text="VM 標籤：與監控標籤（Settings 頁）同時存在時，此 VM 在本伺服器上需要每月備份",
+    backup_tags_monthly = models.ManyToManyField(
+        to="extras.Tag", related_name="+", blank=True,
+        help_text=(
+            "VM 標籤（可複選）：與監控標籤（Settings 頁）同時存在時，此 VM 在本伺服器上需要每月備份；"
+            "未選擇任何標籤則不檢查每月備份"
+        ),
     )
     last_sync = models.DateTimeField(null=True, blank=True)
     last_sync_status = models.CharField(max_length=20, blank=True)
@@ -614,6 +623,21 @@ class PbsServerConfig(SecretMaskMixin, NetBoxModel):
             host = host.split('://', 1)[1]
         host = host.split(':')[0]
         return host
+
+    def _tags_display(self, field_name):
+        return ", ".join(getattr(self, field_name).values_list("name", flat=True)) or "—"
+
+    @property
+    def backup_tags_daily_display(self):
+        return self._tags_display("backup_tags_daily")
+
+    @property
+    def backup_tags_weekly_display(self):
+        return self._tags_display("backup_tags_weekly")
+
+    @property
+    def backup_tags_monthly_display(self):
+        return self._tags_display("backup_tags_monthly")
 
 
 def find_netbox_host(host):
