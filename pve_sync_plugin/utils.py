@@ -111,10 +111,16 @@ PBS_CADENCE_FIELDS = (
 )
 
 
-def pbs_cadence_tag_ids(tag_field):
+def pbs_cadence_tag_ids(tag_field, server=None):
     """PKs of the NetBox tags selected for ``tag_field`` (one of the M2M
-    field names in PBS_CADENCE_FIELDS) across enabled PBS servers — each
-    server can pick its own daily/weekly/monthly tags, any number of them."""
+    field names in PBS_CADENCE_FIELDS). With ``server`` (a PbsServerConfig),
+    only that server's own tags count — the right scope for one server's own
+    backup status; without it, the union across all enabled PBS servers (any
+    one of them claiming the tag is enough for the VM-level alert, which
+    isn't tied to a single server)."""
+    if server is not None:
+        return set(getattr(server, tag_field).values_list("pk", flat=True))
+
     from .models import PbsServerConfig
 
     return set(
@@ -124,21 +130,23 @@ def pbs_cadence_tag_ids(tag_field):
     )
 
 
-def pbs_cadence_field_for_vm(vm):
+def pbs_cadence_field_for_vm(vm, server=None):
     """Which cadence tag field (backup_tags_daily/_weekly/_monthly) covers
-    ``vm``, tightest cadence first; None if no configured tag matches."""
+    ``vm``, tightest cadence first; None if no configured tag matches. With
+    ``server``, only that PBS server's own tags are considered."""
     for tag_field, _ in PBS_CADENCE_FIELDS:
-        tag_ids = pbs_cadence_tag_ids(tag_field)
+        tag_ids = pbs_cadence_tag_ids(tag_field, server=server)
         if tag_ids and vm.tags.filter(pk__in=tag_ids).exists():
             return tag_field
     return None
 
 
-def pbs_overdue_days_for_vm(vm):
+def pbs_overdue_days_for_vm(vm, server=None):
     """Days without a PBS backup before ``vm`` counts as overdue, based on
     whether it carries a daily, weekly or monthly cadence tag (None = not
-    checked, no configured tag matches)."""
-    field = pbs_cadence_field_for_vm(vm)
+    checked, no configured tag matches). Pass ``server`` to scope the check
+    to that one PBS server's own tags (e.g. for PbsBackupStatus.is_stale)."""
+    field = pbs_cadence_field_for_vm(vm, server=server)
     if not field:
         return None
     days_key = dict(PBS_CADENCE_FIELDS)[field]

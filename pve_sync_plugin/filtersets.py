@@ -166,8 +166,8 @@ class PveBackupStatusFilterSet(NetBoxModelFilterSet):
 
     def filter_overdue(self, queryset, name, value):
         """Backups older than the PBS threshold (VMs never backed up are not counted)."""
-        overdue = _pbs_overdue_q()
-        return queryset.filter(overdue) if value else queryset.exclude(overdue)
+        overdue_pks = [s.pk for s in queryset.select_related("vm") if s.is_stale]
+        return queryset.filter(pk__in=overdue_pks) if value else queryset.exclude(pk__in=overdue_pks)
 
     def filter_alerting(self, queryset, name, value):
         """VMs that get a PBS backup-overdue alert (the Dashboard count)."""
@@ -180,13 +180,6 @@ class PveBackupStatusFilterSet(NetBoxModelFilterSet):
         if not value.strip():
             return queryset
         return queryset.filter(vm__name__icontains=value)
-
-
-def _pbs_overdue_q():
-    """Backups older than their VM's cadence threshold (daily/weekly tag)."""
-    from .backup_alerts import pbs_cadence_overdue_q
-
-    return pbs_cadence_overdue_q(vm_prefix="vm__", status_prefix="")
 
 
 class PbsBackupStatusFilterSet(NetBoxModelFilterSet):
@@ -203,8 +196,10 @@ class PbsBackupStatusFilterSet(NetBoxModelFilterSet):
         fields = ["id", "vm_id", "pve_backup_id"]
 
     def filter_stale(self, queryset, name, value):
-        stale = _pbs_overdue_q() | Q(last_backup__isnull=True)
-        return queryset.filter(stale) if value else queryset.exclude(stale)
+        """Each row uses its own server's daily/weekly/monthly tags
+        (PbsBackupStatus.is_stale) — not any other server's."""
+        stale_pks = [s.pk for s in queryset.select_related("vm", "server") if s.is_stale]
+        return queryset.filter(pk__in=stale_pks) if value else queryset.exclude(pk__in=stale_pks)
 
     def filter_monitored(self, queryset, name, value):
         """VMs monitored for PBS backups (watch tag, not ignore tag, monitored cluster)."""

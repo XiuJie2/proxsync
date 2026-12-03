@@ -78,7 +78,7 @@ from .tables import (
     VeeamServerConfigTable,
     VmProvisioningLogTable,
 )
-from .backup_alerts import monitored_vms, pbs_alert_count, pbs_cadence_overdue_q, veeam_alert_count, veeam_alert_q
+from .backup_alerts import monitored_vms, pbs_alert_count, veeam_alert_count, veeam_alert_q
 from .tasks import enqueue_webhook_event
 from .utils import get_plugin_config, get_threshold
 from .view_helpers import (
@@ -102,19 +102,22 @@ class DashboardView(PermissionRequiredMixin, View):
         pbs_overdue_days_daily = get_threshold("backup_overdue_days_pbs_daily")
         pbs_overdue_days_weekly = get_threshold("backup_overdue_days_pbs")
         pbs_overdue_days_monthly = get_threshold("backup_overdue_days_pbs_monthly")
-        pbs_stale = Q(backup_statuses__last_backup__isnull=True) | pbs_cadence_overdue_q(
-            vm_prefix="backup_statuses__vm__", status_prefix="backup_statuses__"
-        )
-        # Overdue counts only cover VMs monitored for PBS backups.
-        pbs_stale &= Q(backup_statuses__vm__in=monitored_vms("pbs").values("pk"))
+        # Overdue counts only cover VMs monitored for PBS backups; each
+        # server's own stale count uses only that server's own daily/weekly/
+        # monthly tags (PbsBackupStatus.is_stale) — not any other server's.
+        monitored_pbs_vm_ids = set(monitored_vms("pbs").values_list("pk", flat=True))
         pbs_servers = PbsServerConfig.objects.filter(enabled=True).select_related(
             "netbox_site", "netbox_device"
-        ).annotate(
-            vm_count=Count("backup_statuses", distinct=True),
-            vm_stale_count=Count("backup_statuses", filter=pbs_stale, distinct=True),
-        )
-        # Datastores the last sync could not read (the sync itself still succeeds).
+        ).prefetch_related("backup_statuses__vm__tags")
         for pbs in pbs_servers:
+            statuses = list(pbs.backup_statuses.all())
+            pbs.vm_count = len(statuses)
+            pbs.vm_stale_count = 0
+            for status in statuses:
+                status.server = pbs
+                if status.vm_id in monitored_pbs_vm_ids and status.is_stale:
+                    pbs.vm_stale_count += 1
+            # Datastores the last sync could not read (the sync itself still succeeds).
             last_job = (
                 PveSyncJob.objects.filter(cluster_name=f"pbs:{pbs.name}", status="success")
                 .order_by("-start_time")

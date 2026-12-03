@@ -262,7 +262,7 @@ class PbsBackupStatus(NetBoxModel):
 
         if not self.last_backup:
             return True
-        days = pbs_overdue_days_for_vm(self.vm)
+        days = pbs_overdue_days_for_vm(self.vm, self.server)
         return bool(days) and self.backup_age_days > days
 
 

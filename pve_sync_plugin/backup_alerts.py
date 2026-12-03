@@ -93,7 +93,12 @@ def pbs_cadence_overdue_q(vm_prefix="", status_prefix=""):
     weekly or monthly tag, as picked on any enabled PBS server); VMs with
     none of the tags never match here. ``vm_prefix`` reaches the VM's tags
     and ``status_prefix`` the backup status's ``last_backup`` field, both
-    relative to the queryset's model."""
+    relative to the queryset's model.
+
+    Used only for the cross-server VM-level alert (PveBackupStatus has no
+    single server to pin cadence to, so any enabled server's tags count). A
+    specific server's own backup status uses PbsBackupStatus.is_stale
+    instead, which scopes cadence to that one server's own tags."""
     now = timezone.now()
     q = Q(pk__in=[])
     for tag_field, days_key in PBS_CADENCE_FIELDS:
