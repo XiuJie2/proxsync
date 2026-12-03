@@ -61,9 +61,9 @@ def get_plugin_config(key, default=None):
         'webhook_secret': 'WEBHOOK_SECRET',
         'netbox_url': 'NB_API_URL',
         'netbox_token': 'NB_API_TOKEN',
-        'telegram_bot_token': 'TELEGRAM_BOT_TOKEN',
-        'telegram_chat_id': 'TELEGRAM_CHAT_ID',
-        'telegram_chat_id_backup': 'TELEGRAM_CHAT_ID_BACKUP',
+        'discord_bot_token': 'DISCORD_BOT_TOKEN',
+        'discord_channel_id': 'DISCORD_CHANNEL_ID',
+        'discord_channel_id_backup': 'DISCORD_CHANNEL_ID_BACKUP',
         'backup_watch_tag': 'BACKUP_WATCH_TAG',
         'backup_ignore_tag': 'BACKUP_IGNORE_TAG',
     }
@@ -196,26 +196,35 @@ def veeam_not_run_hours(job_name):
 
 
 def send_backup_alert(text):
-    """Send an HTML Telegram message to the backup-alert chat (falls back to the
-    general chat). Returns True when Telegram accepted it, None when Telegram
-    is not configured."""
+    """Send a backup-alert message to Discord (falls back to the general
+    channel). Returns True when Discord accepted it, None when Discord is not
+    configured. ``text`` may use the <b>/<code> tags the rest of the plugin
+    builds alert messages with; they're converted to Discord markdown here."""
+    import html
     import logging
+    import re
 
     import requests
 
-    token = get_plugin_config("telegram_bot_token", "")
-    chat_id = get_plugin_config("telegram_chat_id_backup", "") or get_plugin_config("telegram_chat_id", "")
-    if not token or not chat_id:
+    token = get_plugin_config("discord_bot_token", "")
+    channel_id = get_plugin_config("discord_channel_id_backup", "") or get_plugin_config("discord_channel_id", "")
+    if not token or not channel_id:
         return None
+    content = re.sub(r"<b>(.*?)</b>", r"**\1**", text, flags=re.DOTALL)
+    content = re.sub(r"<code>(.*?)</code>", r"`\1`", content, flags=re.DOTALL)
+    content = html.unescape(re.sub(r"<[^>]+>", "", content))
+    if len(content) > 2000:
+        content = content[:1990] + "\n…(截斷)"
     try:
         resp = requests.post(
-            f"https://api.telegram.org/bot{token}/sendMessage",
-            data={"chat_id": chat_id, "text": text, "parse_mode": "HTML"},
+            f"https://discord.com/api/v10/channels/{channel_id}/messages",
+            json={"content": content},
+            headers={"Authorization": f"Bot {token}"},
             timeout=10,
         )
         if resp.status_code == 200:
             return True
-        logging.getLogger(__name__).warning("Telegram alert failed: HTTP %s", resp.status_code)
+        logging.getLogger(__name__).warning("Discord alert failed: HTTP %s %s", resp.status_code, resp.text[:200])
     except Exception as exc:
-        logging.getLogger(__name__).warning("Telegram alert failed: %s", exc)
+        logging.getLogger(__name__).warning("Discord alert failed: %s", exc)
     return False

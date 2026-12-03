@@ -78,14 +78,14 @@ def _real_utils_functions(namespace, *names):
 
 @pytest.fixture
 def env(monkeypatch):
-    """Load veeam.py with a stub plugin package and a recording Telegram sender."""
+    """Load veeam.py with a stub plugin package and a recording Discord sender."""
     sent = []
     thresholds = {
         "backup_overdue_days_veeam": 7,
         "veeam_job_not_run_hours": 26,
         "veeam_repo_free_percent": 10,
     }
-    state = {"telegram": True}
+    state = {"discord": True}
 
     package = types.ModuleType("pve_sync_plugin")
     package.__path__ = [str(PROJECT_ROOT / "pve_sync_plugin")]
@@ -97,7 +97,7 @@ def env(monkeypatch):
 
     def send_backup_alert(text):
         sent.append(text)
-        return state["telegram"]
+        return state["discord"]
 
     utils.send_backup_alert = send_backup_alert
     monkeypatch.setitem(sys.modules, "pve_sync_plugin", package)

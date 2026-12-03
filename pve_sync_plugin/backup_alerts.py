@@ -51,7 +51,7 @@ _PBS_CADENCE_LABELS = {
     "backup_tags_weekly": "每週",
     "backup_tags_monthly": "每月",
 }
-# Telegram allows about 20 messages a minute in a group.
+# Stay well under Discord's per-channel rate limit (about 5 messages / 5s).
 _SEND_GAP_SECONDS = 3
 # Leading icon of each product's alerts, so PBS and Veeam can be told apart.
 _PRODUCT_ICONS = {"PBS": "🟠", "Veeam": "🟢"}

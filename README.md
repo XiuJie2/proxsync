@@ -6,7 +6,7 @@
 [![Proxmox VE](https://img.shields.io/badge/Proxmox-VE%20%2B%20PBS-orange.svg)](https://www.proxmox.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-將 **Proxmox Virtual Environment (PVE)** 與 **Proxmox Backup Server (PBS)** 的資產資料自動同步到 **NetBox** 的原生插件。支援多叢集、多 PBS 伺服器、排程同步、Webhook 事件驅動，以及 Telegram 通知。
+將 **Proxmox Virtual Environment (PVE)** 與 **Proxmox Backup Server (PBS)** 的資產資料自動同步到 **NetBox** 的原生插件。支援多叢集、多 PBS 伺服器、排程同步、Webhook 事件驅動，以及 Discord 通知。
 
 ---
 
@@ -47,9 +47,9 @@
 
 ![Sync Jobs](docs/screenshots/sync-jobs.png)
 
-### Telegram 通知
+### 備份通知範例（舊版 Telegram 截圖，待更新為 Discord）
 
-![Telegram Notification](docs/screenshots/telegram-notification-smaller.png)
+![Notification](docs/screenshots/telegram-notification-smaller.png)
 
 ---
 
@@ -61,11 +61,11 @@
 - VM / CT → NetBox **Virtual Machine**（狀態、規格、磁碟、標籤）
 - QEMU Guest Agent 整合，從執行中 VM 取得實際 IP 位址
 - 配置漂移偵測：自動發現 VM 的 CPU / 記憶體設定變更
-- 節點放置檢查：VM 描述 (Notes) 內若標記 `node: <預期節點>`，當實際所在節點與標記不符時透過 Telegram 提醒
-- Guest Agent 異常提醒：VM 執行中卻取不到 IP（QEMU Guest Agent 未啟用或未安裝）時透過 Telegram 提醒
+- 節點放置檢查：VM 描述 (Notes) 內若標記 `node: <預期節點>`，當實際所在節點與標記不符時透過 Discord 提醒
+- Guest Agent 異常提醒：VM 執行中卻取不到 IP（QEMU Guest Agent 未啟用或未安裝）時透過 Discord 提醒
 - VM 佈建規劃驗證：每次同步自動比對「VM 佈建」規劃中的記錄——VM 是否已建立、QEMU Guest Agent 是否配置好、IP 是否可取得且與規劃一致，全部通過即自動標記規劃記錄為完成，否則持續提醒
-- IP 衝突自動判斷：兩台 VM 設定了相同 IP 時，若雙方都在開機中則無法自動判斷、發 Telegram 通知交由人工處理；若一開一關，自動把 IP 歸給開機中的那台
-- 備份逾期提醒：PBS 與 Veeam 各自獨立判斷，互不影響，通知都以 VM 為單位（不針對備份任務發送）。PBS 監控標記了「監控標籤」（Settings 頁可設定，預設 `0N`）且沒有「忽略標籤」（預設 `NO-Backup`）的 VM，PBS 備份超過「PBS Backup Settings」頁設定的天數（預設 7 天）或 PBS 從未備份就提醒；Veeam 不看這兩個標籤，監控所有在 Veeam 備份任務中的 VM（只留有舊還原點、已不在任何任務中的 VM 不檢查），以下任一就是異常：逾期（依備份任務名稱判斷：含 Everyday 為 1 天、含 Everymonth 為 31 天，其他任務用「Veeam Backup Settings」頁的天數，預設 7 天）、最後一次備份失敗（包含任務找不到 VM 而沒有處理，原因取自 Veeam 的 session log）。伺服器頁另外標示超過時間沒執行的任務（Everymonth 任務 32 天），只標示不發通知。兩者都可在各自的設定頁限定監控叢集。PBS 逾期在 PBS 同步後發送、Veeam 異常在 Veeam 同步後發送（PVE 叢集同步不發），透過獨立的 Telegram 群組每台 VM 發一則（PBS 開頭 🟠、Veeam 開頭 🟢）；同一台 VM 20 小時內只提醒一次，但異常內容改變（例如又失敗一次）會馬上再通知；Dashboard 告警區的數字就是會收到提醒的 VM 數
+- IP 衝突自動判斷：兩台 VM 設定了相同 IP 時，若雙方都在開機中則無法自動判斷、發 Discord 通知交由人工處理；若一開一關，自動把 IP 歸給開機中的那台
+- 備份逾期提醒：PBS 與 Veeam 各自獨立判斷，互不影響，通知都以 VM 為單位（不針對備份任務發送）。PBS 監控標記了「監控標籤」（Settings 頁可設定，預設 `0N`）且沒有「忽略標籤」（預設 `NO-Backup`）的 VM，PBS 備份超過「PBS Backup Settings」頁設定的天數（預設 7 天）或 PBS 從未備份就提醒；Veeam 不看這兩個標籤，監控所有在 Veeam 備份任務中的 VM（只留有舊還原點、已不在任何任務中的 VM 不檢查），以下任一就是異常：逾期（依備份任務名稱判斷：含 Everyday 為 1 天、含 Everymonth 為 31 天，其他任務用「Veeam Backup Settings」頁的天數，預設 7 天）、最後一次備份失敗（包含任務找不到 VM 而沒有處理，原因取自 Veeam 的 session log）。伺服器頁另外標示超過時間沒執行的任務（Everymonth 任務 32 天），只標示不發通知。兩者都可在各自的設定頁限定監控叢集。PBS 逾期在 PBS 同步後發送、Veeam 異常在 Veeam 同步後發送（PVE 叢集同步不發），透過獨立的 Discord 頻道每台 VM 發一則（PBS 開頭 🟠、Veeam 開頭 🟢）；同一台 VM 20 小時內只提醒一次，但異常內容改變（例如又失敗一次）會馬上再通知；Dashboard 告警區的數字就是會收到提醒的 VM 數
 - 增量同步：透過 SQLite state_db 追蹤變更，避免全量更新
 
 ### 多叢集支援
@@ -87,7 +87,7 @@
 - 每個備份任務的最後一次執行結果（Success / Warning / Failed）與每台 VM 的結果、失敗原因
 - 每台 VM 的最新還原點，寫入 **Veeam Backup Status**（與 PBS 的 Backup Status 分開記錄、分開顯示）
 - 依還原點內的 Proxmox VMID + 節點名稱對應 NetBox VM，跨叢集 VMID 重複時不會對錯
-- 任務失敗 / 警告時透過備份告警 Telegram 群組通知，同一次執行只通知一次
+- 任務失敗 / 警告時透過備份告警 Discord 頻道通知，同一次執行只通知一次
 - 已啟用的任務超過設定時數（預設 26 小時）沒有執行時告警（偵測排程停擺）
 - Repository 容量顯示，剩餘空間低於設定比例（預設 10%）時告警
 - 伺服器頁顯示授權用量（Community Edition 上限 10 個 instance，用滿時標示）
@@ -116,12 +116,12 @@
 - **Sync Jobs**：完整同步歷史，含狀態、執行時間、VM 統計
 - **Webhook Events**：查看所有收到的 Webhook 事件及處理狀態
 - **Backup Status**：每台 VM 的備份狀態一覽
-- **Settings**：NetBox API、Telegram 通知、Webhook 密鑰等設定
+- **Settings**：NetBox API、Discord 通知、Webhook 密鑰等設定
 
 ### 通知
 
-- Telegram Bot 整合，同步成功／失敗／異常時傳送通知
-- 支援群組頻道（Chat ID 使用負號格式，如 `-1002581073501`）
+- Discord Bot 整合，同步成功／失敗／異常時傳送通知
+- 透過頻道 ID 指定通知目標（Discord 開發者模式下右鍵頻道「複製頻道 ID」取得）
 
 ---
 
@@ -187,7 +187,7 @@ crontab -e
 
 ### 6. 在 Web UI 完成設定
 
-前往 `Plugins → Proxmox Sync → Settings`，填入 NetBox URL、API Token，以及 Telegram 通知設定（可選）。
+前往 `Plugins → Proxmox Sync → Settings`，填入 NetBox URL、API Token，以及 Discord 通知設定（可選）。
 
 接著前往 `Plugins → Proxmox Sync → PVE Clusters → Add` 新增第一個 PVE 叢集連線。
 
@@ -207,8 +207,8 @@ crontab -e
 |---|---|
 | NetBox URL | NetBox API 位址（如 `http://localhost:8001`） |
 | NetBox Token | NetBox API Token |
-| Telegram Bot Token | Telegram 機器人 Token（可選） |
-| Telegram Chat ID | 通知目標頻道／群組 ID（群組須為負數，如 `-1002581073501`） |
+| Discord Bot Token | Discord 機器人 Token（可選，於 Discord Developer Portal 建立） |
+| Discord Channel ID | 通知目標頻道 ID（開發者模式下右鍵頻道「複製頻道 ID」） |
 | Webhook Secret | Webhook HMAC 簽名密鑰（可選，留空則不驗證） |
 | Default Site | 預設對應的 NetBox Site 名稱 |
 | Default Cluster Type | 預設叢集類型名稱 |
@@ -428,7 +428,7 @@ proxsync/
 
 1. **Web UI Settings**（`PvePluginSettings` 資料表，有快取）
 2. **`PLUGINS_CONFIG["pve_sync_plugin"]`**（`configuration.py`）
-3. **環境變數**（`NB_API_URL`、`NB_API_TOKEN`、`TELEGRAM_BOT_TOKEN` 等）
+3. **環境變數**（`NB_API_URL`、`NB_API_TOKEN`、`DISCORD_BOT_TOKEN` 等）
 4. **預設值**
 
 ---
@@ -466,11 +466,11 @@ v2.1.0 已修正此問題，VM 以 `vmid::cluster_id` 為複合鍵區分，不�
 
 v2.1.0 已修正：同一 Site 下節點名稱衝突時，會自動改為 `{node}-{cluster_name}` 後綴格式（如 `pve-智楊老師`）。
 
-**Q：Telegram 通知未收到**
+**Q：Discord 通知未收到**
 
-1. 確認 Chat ID 格式正確（群組／頻道須為負數，如 `-1002581073501`）
-2. 確認 Bot 已加入目標群組／頻道
-3. 在 Settings 頁面更新 Chat ID 後儲存
+1. 確認 Bot Token 正確，且 Bot 已被邀請加入目標伺服器
+2. 確認 Bot 在目標頻道有「發送訊息」權限
+3. 確認 Channel ID 正確（Discord 開發者模式下右鍵頻道「複製頻道 ID」取得），並在 Settings 頁面更新後儲存
 
 **Q：Webhook 回應 500 錯誤**
 

@@ -55,8 +55,8 @@
           <td>{% if settings_obj.sync_failure_alert_count %}{{ settings_obj.sync_failure_alert_count }} 次{% else %}<span class="text-muted">不告警</span>{% endif %}</td>
         </tr>
         <tr>
-          <th scope="row">備份告警群組</th>
-          <td>{% if settings_obj.telegram_chat_id_backup %}<code>{{ settings_obj.telegram_chat_id_backup }}</code>{% else %}<span class="text-muted">使用一般通知群組</span>{% endif %}</td>
+          <th scope="row">備份告警頻道</th>
+          <td>{% if settings_obj.discord_channel_id_backup %}<code>{{ settings_obj.discord_channel_id_backup }}</code>{% else %}<span class="text-muted">使用一般通知頻道</span>{% endif %}</td>
         </tr>
       </table>
       <div class="card-footer small text-muted">

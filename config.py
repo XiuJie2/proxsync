@@ -92,10 +92,10 @@ class ConfigManager:
                     }
                 }
             ],
-            'telegram': {
-                'enabled': bool(os.getenv('TELEGRAM_BOT_TOKEN') and os.getenv('TELEGRAM_CHAT_ID')),
-                'bot_token': os.getenv('TELEGRAM_BOT_TOKEN', ''),
-                'chat_id': os.getenv('TELEGRAM_CHAT_ID', '')
+            'discord': {
+                'enabled': bool(os.getenv('DISCORD_BOT_TOKEN') and os.getenv('DISCORD_CHANNEL_ID')),
+                'bot_token': os.getenv('DISCORD_BOT_TOKEN', ''),
+                'channel_id': os.getenv('DISCORD_CHANNEL_ID', '')
             },
             'monitoring': {
                 'node_offline_alert': True,
@@ -151,8 +151,8 @@ class ConfigManager:
             'NB_API_TOKEN': ('clusters', 0, 'netbox', 'token'),
             'NB_CLUSTER_NAME': ('clusters', 0, 'settings', 'cluster_name'),
             'NB_SITE_NAME': ('clusters', 0, 'settings', 'site_name'),
-            'TELEGRAM_BOT_TOKEN': ('telegram', 'bot_token'),
-            'TELEGRAM_CHAT_ID': ('telegram', 'chat_id'),
+            'DISCORD_BOT_TOKEN': ('discord', 'bot_token'),
+            'DISCORD_CHANNEL_ID': ('discord', 'channel_id'),
             'WEBHOOK_SECRET': ('webhook', 'secret'),
         }
 
@@ -219,7 +219,7 @@ class ConfigManager:
         获取配置值（支持点分隔路径）
 
         Args:
-            key_path: 配置路径，如 'telegram.enabled'、'clusters.0.pve.host'
+            key_path: 配置路径，如 'discord.enabled'、'clusters.0.pve.host'
             default: 默认值
 
         Returns:
@@ -243,11 +243,11 @@ class ConfigManager:
         """获取所有集群配置"""
         return self.get('clusters', [])
 
-    def get_telegram_config(self) -> Optional[Dict[str, Any]]:
-        """获取 Telegram 配置"""
-        telegram_config = self.get('telegram', {})
-        if telegram_config.get('enabled'):
-            return telegram_config
+    def get_discord_config(self) -> Optional[Dict[str, Any]]:
+        """获取 Discord 配置"""
+        discord_config = self.get('discord', {})
+        if discord_config.get('enabled'):
+            return discord_config
         return None
 
     def get_monitoring_config(self) -> Dict[str, Any]:
@@ -332,6 +332,6 @@ if __name__ == "__main__":
     # 初始化并测试热重载
     cm = init_config(config_file)
     print("\n当前配置值:")
-    print(f"  telegram.enabled: {cm.get('telegram.enabled')}")
+    print(f"  discord.enabled: {cm.get('discord.enabled')}")
     print(f"  monitoring.resource_alert.memory_threshold: {cm.get('monitoring.resource_alert.memory_threshold')}%")
     print(f"  clusters 数量: {len(cm.get_cluster_configs())}")

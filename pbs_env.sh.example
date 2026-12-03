@@ -9,6 +9,6 @@ export PBS_TOKEN_NAME="username@pam!token-name"
 export PBS_TOKEN_SECRET="your-pbs-token-secret"
 export PBS_VERIFY_SSL="false"
 
-# Telegram notifications (optional)
-export TELEGRAM_BOT_TOKEN="123456:ABC-DEF1234"
-export TELEGRAM_CHAT_ID="-1001234567890"
+# Discord notifications (optional)
+export DISCORD_BOT_TOKEN="your-discord-bot-token"
+export DISCORD_CHANNEL_ID="123456789012345678"

@@ -24,8 +24,8 @@ class PveSyncPluginConfig(PluginConfig):
     default_settings = {
         "netbox_url": "",
         "netbox_token": "",
-        "telegram_bot_token": "",
-        "telegram_chat_id": "",
+        "discord_bot_token": "",
+        "discord_channel_id": "",
         "webhook_secret": "",
         "default_cluster_name": "default",
         "default_netbox_cluster": "Proxmox Cluster",

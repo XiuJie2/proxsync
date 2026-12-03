@@ -1,6 +1,6 @@
 """
 proxsync: 同步 Proxmox VE 到 NetBox
-優化版 - 使用預加載和快取來提高效能，包含 Telegram 通知
+優化版 - 使用預加載和快取來提高效能，包含 Discord 通知
 增強版 - 支援狀態持久化、節點監控、配置漂移檢測、增量同步
 """
 
@@ -28,6 +28,21 @@ except ImportError:
     ENHANCED_MODE = False
     StateDB = None
     get_config = None
+
+
+def _html_to_discord_markdown(text: str) -> str:
+    """Convert the HTML-ish message text built throughout this file (plain
+    text plus <b>/<code> tags) into Discord markdown — Discord has no HTML
+    parse mode, and truncate to its 2000-char message limit."""
+    import html as _html
+    import re as _re
+
+    content = _re.sub(r"<b>(.*?)</b>", r"**\1**", text, flags=_re.DOTALL)
+    content = _re.sub(r"<code>(.*?)</code>", r"`\1`", content, flags=_re.DOTALL)
+    content = _html.unescape(_re.sub(r"<[^>]+>", "", content))
+    if len(content) > 2000:
+        content = content[:1990] + "\n…(截斷)"
+    return content
 
 
 class OptimizedPVEToNetBoxSync:
@@ -85,21 +100,21 @@ class OptimizedPVEToNetBoxSync:
                 print(f"⚠ 增強模式初始化失敗: {e}，回退到基礎模式")
                 self.enhanced_mode = False
 
-        # Telegram 配置
+        # Discord 配置
         if self.enhanced_mode and self.config:
-            telegram_config = self.config.get_telegram_config()
-            if telegram_config:
-                self.telegram_bot_token = telegram_config.get('bot_token')
-                self.telegram_chat_id = telegram_config.get('chat_id')
-                self.telegram_chat_id_backup = telegram_config.get('chat_id_backup') or self.telegram_chat_id
+            discord_config = self.config.get_discord_config()
+            if discord_config:
+                self.discord_bot_token = discord_config.get('bot_token')
+                self.discord_channel_id = discord_config.get('channel_id')
+                self.discord_channel_id_backup = discord_config.get('channel_id_backup') or self.discord_channel_id
             else:
-                self.telegram_bot_token = None
-                self.telegram_chat_id = None
-                self.telegram_chat_id_backup = None
+                self.discord_bot_token = None
+                self.discord_channel_id = None
+                self.discord_channel_id_backup = None
         else:
-            self.telegram_bot_token = os.environ.get('TELEGRAM_BOT_TOKEN')
-            self.telegram_chat_id = os.environ.get('TELEGRAM_CHAT_ID')
-            self.telegram_chat_id_backup = os.environ.get('TELEGRAM_CHAT_ID_BACKUP') or self.telegram_chat_id
+            self.discord_bot_token = os.environ.get('DISCORD_BOT_TOKEN')
+            self.discord_channel_id = os.environ.get('DISCORD_CHANNEL_ID')
+            self.discord_channel_id_backup = os.environ.get('DISCORD_CHANNEL_ID_BACKUP') or self.discord_channel_id
 
         # NetBox 快取
         self.nb_cache = {
@@ -135,39 +150,40 @@ class OptimizedPVEToNetBoxSync:
 
         self.error_log = []
 
-    # ---------- Telegram ----------
-    # Max Telegram messages per sync run; excess are counted and reported in the summary.
-    _MAX_TELEGRAM_PER_SYNC = 50
+    # ---------- Discord ----------
+    # Max Discord messages per sync run; excess are counted and reported in the summary.
+    _MAX_DISCORD_PER_SYNC = 50
 
-    def send_telegram_notification(self, message: str, force: bool = False,
-                                   chat_id: Optional[str] = None) -> bool:
+    def send_discord_notification(self, message: str, force: bool = False,
+                                   channel_id: Optional[str] = None) -> bool:
         if not getattr(self, 'notify_on_sync', True):
             return False
-        target_chat_id = chat_id or self.telegram_chat_id
-        if not self.telegram_bot_token or not target_chat_id:
+        target_channel_id = channel_id or self.discord_channel_id
+        if not self.discord_bot_token or not target_channel_id:
             return False
         # Throttle: cap messages per sync run to avoid flooding on bulk changes.
         # force=True bypasses the cap — used for the end-of-sync summary so a
         # busy run (lots of per-VM alerts already hit the cap) still always
         # ends with a report, instead of the summary itself being silently
         # suppressed along with everything else.
-        sent = getattr(self, '_telegram_sent', 0)
-        if not force and sent >= self._MAX_TELEGRAM_PER_SYNC:
-            self._telegram_suppressed = getattr(self, '_telegram_suppressed', 0) + 1
+        sent = getattr(self, '_discord_sent', 0)
+        if not force and sent >= self._MAX_DISCORD_PER_SYNC:
+            self._discord_suppressed = getattr(self, '_discord_suppressed', 0) + 1
             return False
         try:
-            url = f"https://api.telegram.org/bot{self.telegram_bot_token}/sendMessage"
-            payload = {'chat_id': target_chat_id, 'text': message, 'parse_mode': 'HTML'}
-            response = requests.post(url, data=payload, timeout=10)
+            url = f"https://discord.com/api/v10/channels/{target_channel_id}/messages"
+            headers = {'Authorization': f'Bot {self.discord_bot_token}'}
+            payload = {'content': _html_to_discord_markdown(message)}
+            response = requests.post(url, json=payload, headers=headers, timeout=10)
             if response.status_code == 200:
-                self._telegram_sent = sent + 1
-                print(f"✓ Telegram 通知已發送")
+                self._discord_sent = sent + 1
+                print(f"✓ Discord 通知已發送")
                 return True
             else:
-                print(f"✗ Telegram 通知發送失敗: {response.status_code}")
+                print(f"✗ Discord 通知發送失敗: {response.status_code} {response.text[:200]}")
                 return False
         except Exception as e:
-            print(f"✗ 發送 Telegram 通知失敗: {e}")
+            print(f"✗ 發送 Discord 通知失敗: {e}")
             return False
 
     def log_ip_conflict_error(self, vm_name: str, ip_address: str, error_message: str,
@@ -191,7 +207,7 @@ class OptimizedPVEToNetBoxSync:
 
 ⚠️ 需要手動處理
 """
-        self.send_telegram_notification(message)
+        self.send_discord_notification(message)
         print(f"📧 已發送 IP 衝突通知: {vm_label} - {ip_address}")
 
     def log_mac_conflict_error(self, vm_name: str, mac_address: str, error_message: str):
@@ -212,7 +228,7 @@ class OptimizedPVEToNetBoxSync:
 
 ⚠️ 該網卡的 MAC 位址與另一台已同步的 VM 重複（通常是複製 VM 時未重新產生 MAC）
 """
-        self.send_telegram_notification(message)
+        self.send_discord_notification(message)
         print(f"📧 已發送 MAC 衝突通知: {vm_name} - {mac_address}")
 
     def log_vm_sync_error(self, vm_name: str, vm_id: int, error_message: str):
@@ -233,7 +249,7 @@ class OptimizedPVEToNetBoxSync:
 
 ⚠️ 此 VM 本次同步未完成，下次同步會自動重試
 """
-        self.send_telegram_notification(message)
+        self.send_discord_notification(message)
         print(f"📧 已發送 VM 同步失敗通知: {vm_name} - {error_message}")
 
     def send_enhanced_summary(self):
@@ -284,12 +300,12 @@ class OptimizedPVEToNetBoxSync:
                 message += f"• {error['vm_name']} - {error['ip_address']}\n"
             if len(self.error_log) > 5:
                 message += f"• ... 還有 {len(self.error_log) - 5} 個錯誤\n"
-        suppressed = getattr(self, '_telegram_suppressed', 0)
+        suppressed = getattr(self, '_discord_suppressed', 0)
         if suppressed:
             message += f"\n📵 本輪通知已達上限，{suppressed} 則訊息被壓制（詳見 NetBox 漂移事件記錄）"
         # 最終報告一律強制發送，不受單次同步的通知上限影響 —— 否則變更量大時，
         # 逐台 VM 的告警把額度用完，反而讓使用者連本輪總結都收不到。
-        self.send_telegram_notification(message, force=True)
+        self.send_discord_notification(message, force=True)
 
     # ---------- API 連接 ----------
     def connect_pve(self) -> bool:
@@ -483,7 +499,7 @@ class OptimizedPVEToNetBoxSync:
                 for field in missing_fields:
                     print(f"  - {field['name']} ({field['type']})")
                 missing_list = "\n".join([f"- {f['name']}" for f in missing_fields])
-                self.send_telegram_notification(
+                self.send_discord_notification(
                     f"⚠️ <b>NetBox Custom Fields 缺失</b>\n\n以下欄位不存在，同步將略過這些欄位：\n\n{missing_list}\n\nNetBox 路徑: Extensions → Custom Fields"
                 )
                 self.custom_fields_created = False
@@ -820,7 +836,7 @@ class OptimizedPVEToNetBoxSync:
         一台 VM 要能真的在網路上用這個 IP，必須同時滿足：開機中，且用來設定
         這個 IP 的那張網卡沒有被關閉（PVE 的 link_down）。兩者缺一視同未在使用：
 
-        - 雙方皆「開機且網卡啟用」：真衝突，無法自動判斷該給誰，發 Telegram
+        - 雙方皆「開機且網卡啟用」：真衝突，無法自動判斷該給誰，發 Discord
           通知交由人工處理，保留原指派（回傳 True）。
         - 恰有一方「開機且網卡啟用」：IP 歸那一台。若目前擁有者正是那一台，
           保留不搬動；否則交回 False 讓呼叫端把 IP 轉移過去。
@@ -867,7 +883,7 @@ class OptimizedPVEToNetBoxSync:
                 f"🖥️ {new_owner_name}: {state(new_vm_running, new_interface_enabled)}\n\n"
                 f"⚠️ 無法自動判斷歸屬，請人工確認後手動處理。"
             )
-            self.send_telegram_notification(msg)
+            self.send_discord_notification(msg)
             self.stats['ip_conflict_alerts'] = self.stats.get('ip_conflict_alerts', 0) + 1
             return True
 
@@ -1376,7 +1392,7 @@ class OptimizedPVEToNetBoxSync:
             f"📌 節點: <code>{node_name}</code>\n"
             f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}"
         )
-        self.send_telegram_notification(new_msg)
+        self.send_discord_notification(new_msg)
         self._write_drift_event(vm_name, vm_id, 'vm_created', 'vmid', '', str(vm_id), notified=True)
 
     def detect_deleted_vms(self, seen_vmids: set, cluster_id: int = None):
@@ -1515,7 +1531,7 @@ class OptimizedPVEToNetBoxSync:
             if vmid in announced:
                 print(f"  ℹ️ VMID {vmid} 的刪除已由操作記錄通知，不重複發送")
                 continue
-            self.send_telegram_notification(msg)
+            self.send_discord_notification(msg)
 
     def _apply_log_retention(self):
         """依 PvePluginSettings.log_retention_days 清理過期記錄。"""
@@ -1654,7 +1670,7 @@ class OptimizedPVEToNetBoxSync:
                 new_upids.add(upid)
                 new_count += 1
 
-                # Telegram 通知（僅近期且已完成的操作）
+                # Discord 通知（僅近期且已完成的操作）
                 should_notify = (
                     task_type in NOTIFY_TYPES
                     and status == "OK"
@@ -1670,7 +1686,7 @@ class OptimizedPVEToNetBoxSync:
                         f"🔀 叢集: {self.cluster_name}\n"
                         f"📅 時間: {timezone.localtime(start_dt).strftime('%Y-%m-%d %H:%M:%S')}"
                     )
-                    self.send_telegram_notification(msg)
+                    self.send_discord_notification(msg)
                     log.notified_telegram = True
                     log.save(update_fields=["notified_telegram"])
 
@@ -1709,7 +1725,7 @@ class OptimizedPVEToNetBoxSync:
                 f"🔀 叢集: {self.cluster_name}\n"
                 f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}"
             )
-            self.send_telegram_notification(rename_msg)
+            self.send_discord_notification(rename_msg)
             self._write_drift_event(vm_name, vm_id, 'vm_renamed', 'name', old_name, vm_name, notified=True)
 
         # VM 遷移偵測（節點變更）
@@ -1725,7 +1741,7 @@ class OptimizedPVEToNetBoxSync:
                 f"📤 來源節點: <code>{old_node}</code>\n"
                 f"📥 目標節點: <code>{current_node}</code>"
             )
-            self.send_telegram_notification(migration_msg)
+            self.send_discord_notification(migration_msg)
             self._write_drift_event(vm_name, vm_id, 'migration', 'node', old_node, current_node, notified=True)
 
         # 磁碟配置變更偵測
@@ -1756,7 +1772,7 @@ class OptimizedPVEToNetBoxSync:
                     f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
                     f"{detail}"
                 )
-                self.send_telegram_notification(disk_msg)
+                self.send_discord_notification(disk_msg)
                 for k, v in added_disks.items():
                     self._write_drift_event(vm_name, vm_id, 'disk_change', k, '', v, notified=True)
                 for k, v in removed_disks.items():
@@ -1778,7 +1794,7 @@ class OptimizedPVEToNetBoxSync:
                 f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
                 f"📄 新描述: <code>{desc_preview}</code>"
             )
-            self.send_telegram_notification(desc_msg)
+            self.send_discord_notification(desc_msg)
             self._write_drift_event(vm_name, vm_id, 'description_change', 'description',
                                     old_desc[:200], current_desc[:200], notified=True)
 
@@ -1795,7 +1811,7 @@ class OptimizedPVEToNetBoxSync:
                 f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
                 f"{detail_lines}\n請確認是否為預期變更。"
             )
-            self.send_telegram_notification(hw_msg)
+            self.send_discord_notification(hw_msg)
             for drift in drifts:
                 self._write_drift_event(
                     vm_name, vm_id, 'hardware', drift['field'],
@@ -1858,7 +1874,7 @@ class OptimizedPVEToNetBoxSync:
                 f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
                 f"{detail}\n請確認是否為預期變更。"
             )
-            notified = self.send_telegram_notification(tag_msg)
+            notified = self.send_discord_notification(tag_msg)
             for c in changes:
                 if c['type'] == 'added':
                     self._write_drift_event(vm_name, vm_id, 'tag_change', 'tags', '', c['tag'], notified=notified)
@@ -1887,7 +1903,7 @@ class OptimizedPVEToNetBoxSync:
             f"🔄 新 IP: <code>{current_ip}</code>\n\n"
             f"請確認是否為預期變更。"
         )
-        self.send_telegram_notification(ip_msg)
+        self.send_discord_notification(ip_msg)
         self._write_drift_event(vm_name, vm_id, 'ip_change', 'primary_ip', old_ip, current_ip, notified=True)
 
     def check_agent_ip_missing(self, vm_id: str, vm_name: str, vm_type: str, is_template: bool,
@@ -1917,7 +1933,7 @@ class OptimizedPVEToNetBoxSync:
             f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
             f"{detail}"
         )
-        self.send_telegram_notification(msg)
+        self.send_discord_notification(msg)
         self._write_drift_event(vm_name, int(vm_id), 'agent_ip_missing', 'primary_ip', '', '', notified=True)
 
     def check_provisioning_plan(self, vm_id: str, vm_name: str, vm_type: str,
@@ -1974,7 +1990,7 @@ class OptimizedPVEToNetBoxSync:
                 f"🌐 IP: <code>{ip_str}</code>\n"
                 f"📋 規劃記錄 #{log.pk} 已自動標記為「完成」"
             )
-            self.send_telegram_notification(msg)
+            self.send_discord_notification(msg)
             self._write_drift_event(vm_name, vmid_int, 'provisioning_completed', 'status',
                                     'planning', 'completed', notified=True)
         else:
@@ -1987,7 +2003,7 @@ class OptimizedPVEToNetBoxSync:
                 + "\n".join(f"❌ {p}" for p in problems) +
                 f"\n\n📋 規劃記錄 #{log.pk}（狀態維持「規劃中」）"
             )
-            self.send_telegram_notification(msg)
+            self.send_discord_notification(msg)
 
     # ---------- 虛擬機處理主邏輯 ----------
     def process_virtual_machine(self, vm_data: Dict, device, cluster: Dict, force: bool = False) -> bool:
@@ -2058,7 +2074,7 @@ class OptimizedPVEToNetBoxSync:
 ❌ 虛擬機應處於開機狀態，請立即檢查。
 """
                 self.stats['power_off_alerts'] += 1
-                self.send_telegram_notification(message)
+                self.send_discord_notification(message)
             elif first_tag == '0ff' and vm_status == 'running':
                 message = f"""
 ⚠️ <b>虛擬機意外開機</b>
@@ -2071,7 +2087,7 @@ class OptimizedPVEToNetBoxSync:
 ⚠️ 虛擬機應處於關機狀態，請確認開機原因。
 """
                 self.stats['power_on_alerts'] += 1
-                self.send_telegram_notification(message)
+                self.send_discord_notification(message)
 
         # 節點放置檢查：VM 描述 (Notes) 內若標記 "node: <預期節點>" 或
         # "預設放在<預期節點>"，而目前實際所在節點與其不符，則提醒
@@ -2089,7 +2105,7 @@ class OptimizedPVEToNetBoxSync:
                 f"📋 Notes 標記節點: <code>{expected_node}</code>\n\n"
                 f"⚠️ 請確認此 VM 是否應遷回指定節點。"
             )
-            self.send_telegram_notification(node_mismatch_msg)
+            self.send_discord_notification(node_mismatch_msg)
             self._write_drift_event(original_vm_name, int(vm_id), 'node_mismatch', 'node',
                                     node_name, expected_node, notified=True)
 
@@ -2412,9 +2428,9 @@ class OptimizedPVEToNetBoxSync:
                 self.notify_on_sync = cfg.notify_on_sync
         except Exception:
             pass
-        # Reset per-sync Telegram counters
-        self._telegram_sent = 0
-        self._telegram_suppressed = 0
+        # Reset per-sync Discord counters
+        self._discord_sent = 0
+        self._discord_suppressed = 0
         sync_mode = "增量" if self.sync_config.get('incremental', True) else "全量"
         start_message = f"""
 🔄 <b>PVE-NetBox 同步開始</b>
@@ -2423,7 +2439,7 @@ class OptimizedPVEToNetBoxSync:
 🚀 集群: {self.cluster_name}
 ⏳ 模式: {sync_mode}
 """
-        self.send_telegram_notification(start_message)
+        self.send_discord_notification(start_message)
         start_time = time.time()
         self.connect_pve()
         if not self.connect_netbox():
@@ -2468,7 +2484,7 @@ class OptimizedPVEToNetBoxSync:
 ⏱️ 耗時: {elapsed:.2f} 秒
 ❌ 原因: 節點同步失敗
 """
-            self.send_telegram_notification(failure_message)
+            self.send_discord_notification(failure_message)
 
     def show_summary(self):
         print("\n" + "="*50)
@@ -2499,7 +2515,7 @@ def main():
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
     required_env_vars = [
         'PVE_API_HOST', 'PVE_API_USER', 'PVE_API_TOKEN', 'PVE_API_SECRET',
-        'NB_API_URL', 'NB_API_TOKEN', 'TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID',
+        'NB_API_URL', 'NB_API_TOKEN', 'DISCORD_BOT_TOKEN', 'DISCORD_CHANNEL_ID',
     ]
     missing_vars = [var for var in required_env_vars if var not in os.environ]
     if missing_vars:

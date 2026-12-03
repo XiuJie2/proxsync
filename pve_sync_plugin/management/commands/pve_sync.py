@@ -135,9 +135,9 @@ class Command(BaseCommand):
             nb = c.get("netbox", {})
             if nb.get("token"):
                 nb["token"] = "***REDACTED***"
-        tg = config.get("telegram", {})
-        if tg.get("bot_token"):
-            tg["bot_token"] = "***REDACTED***"
+        discord = config.get("discord", {})
+        if discord.get("bot_token"):
+            discord["bot_token"] = "***REDACTED***"
 
         self.stdout.write(json.dumps(config, indent=2, ensure_ascii=False))
         self.stdout.write(

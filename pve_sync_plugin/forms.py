@@ -42,7 +42,7 @@ class PvePluginSettingsForm(NetBoxModelForm):
         required=False,
         widget=forms.PasswordInput(render_value=True),
     )
-    telegram_bot_token = forms.CharField(
+    discord_bot_token = forms.CharField(
         required=False,
         widget=forms.PasswordInput(render_value=True),
     )
@@ -56,9 +56,9 @@ class PvePluginSettingsForm(NetBoxModelForm):
         fields = (
             "netbox_url",
             "netbox_token",
-            "telegram_bot_token",
-            "telegram_chat_id",
-            "telegram_chat_id_backup",
+            "discord_bot_token",
+            "discord_channel_id",
+            "discord_channel_id_backup",
             "webhook_secret",
             "backup_watch_tag",
             "backup_ignore_tag",
@@ -78,14 +78,18 @@ class PvePluginSettingsForm(NetBoxModelForm):
         help_texts = {
             "netbox_url": "NetBox base URL (e.g. https://netbox.example.com)",
             "netbox_token": "NetBox API token with write permissions",
-            "telegram_bot_token": "Telegram bot token for notifications (optional)",
-            "telegram_chat_id": (
-                "Telegram chat/group ID for notifications (optional). "
-                "For group chats, the ID must start with a minus sign, e.g. -1002581073501"
+            "discord_bot_token": (
+                "Discord bot token for notifications (optional). Create a bot in the "
+                "Discord Developer Portal and invite it to your server with permission "
+                "to send messages in the target channel."
             ),
-            "telegram_chat_id_backup": (
-                "Dedicated chat/group ID for backup-overdue alerts (optional). "
-                "Leave blank to route these into the chat ID above instead."
+            "discord_channel_id": (
+                "Discord channel ID for notifications (optional). Enable Developer Mode "
+                "in Discord, then right-click the channel → Copy Channel ID."
+            ),
+            "discord_channel_id_backup": (
+                "Dedicated channel ID for backup-overdue alerts (optional). "
+                "Leave blank to route these into the channel ID above instead."
             ),
             "webhook_secret": "HMAC shared secret for PVE webhook signature verification",
             "backup_watch_tag": (
@@ -368,7 +372,7 @@ class PveDriftEventFilterForm(NetBoxModelFilterSetForm):
         required=False,
     )
     cluster_name = forms.CharField(required=False, label="叢集名稱")
-    notified_telegram = forms.NullBooleanField(required=False, label="已通知 Telegram")
+    notified_telegram = forms.NullBooleanField(required=False, label="已通知")
 
 
 class PbsServerConfigFilterForm(NetBoxModelFilterSetForm):
