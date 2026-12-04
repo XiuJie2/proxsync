@@ -195,14 +195,50 @@ def veeam_not_run_hours(job_name):
     return hours
 
 
+# Leading emoji on the title line -> embed side-bar color, so consecutive
+# alerts are visually distinct even when Discord groups them together.
+_DISCORD_EMBED_COLORS = (
+    ("❌", 0xED4245), ("🚨", 0xED4245), ("🔴", 0xED4245),
+    ("⚠️", 0xF5A623),
+    ("✅", 0x57F287), ("🟢", 0x57F287),
+    ("🟠", 0xF5A623),
+)
+_DISCORD_DEFAULT_COLOR = 0x5865F2  # Discord blurple
+
+
+def _build_discord_embed(text):
+    """Split a message built as "{emoji} <b>Title</b>\\n\\n body..." (the
+    convention every alert in this plugin follows) into a Discord embed:
+    title in its own card header with a colored side-bar, body as the
+    description. Plain `content` messages sent back-to-back render with no
+    gap in Discord and look like one wall of text; embeds stay visually
+    separate even when several arrive at once."""
+    import html
+    import re
+
+    stripped = text.strip()
+    parts = re.split(r"\n\s*\n", stripped, maxsplit=1)
+    header, body = (parts[0], parts[1]) if len(parts) == 2 else ("", stripped)
+    title = re.sub(r"<[^>]+>", "", header).strip() or "通知"
+    if len(title) > 256:
+        title = title[:253] + "..."
+
+    description = re.sub(r"<b>(.*?)</b>", r"**\1**", body, flags=re.DOTALL)
+    description = re.sub(r"<code>(.*?)</code>", r"`\1`", description, flags=re.DOTALL)
+    description = html.unescape(re.sub(r"<[^>]+>", "", description))
+    if len(description) > 4096:
+        description = description[:4086] + "\n…(截斷)"
+
+    color = next((c for emoji, c in _DISCORD_EMBED_COLORS if emoji in title), _DISCORD_DEFAULT_COLOR)
+    return {"title": title, "description": description, "color": color}
+
+
 def send_backup_alert(text):
     """Send a backup-alert message to Discord (falls back to the general
     channel). Returns True when Discord accepted it, None when Discord is not
     configured. ``text`` may use the <b>/<code> tags the rest of the plugin
-    builds alert messages with; they're converted to Discord markdown here."""
-    import html
+    builds alert messages with; it's sent as an embed (see _build_discord_embed)."""
     import logging
-    import re
 
     import requests
 
@@ -210,15 +246,10 @@ def send_backup_alert(text):
     channel_id = get_plugin_config("discord_channel_id_backup", "") or get_plugin_config("discord_channel_id", "")
     if not token or not channel_id:
         return None
-    content = re.sub(r"<b>(.*?)</b>", r"**\1**", text, flags=re.DOTALL)
-    content = re.sub(r"<code>(.*?)</code>", r"`\1`", content, flags=re.DOTALL)
-    content = html.unescape(re.sub(r"<[^>]+>", "", content))
-    if len(content) > 2000:
-        content = content[:1990] + "\n…(截斷)"
     try:
         resp = requests.post(
             f"https://discord.com/api/v10/channels/{channel_id}/messages",
-            json={"content": content},
+            json={"embeds": [_build_discord_embed(text)]},
             headers={"Authorization": f"Bot {token}"},
             timeout=10,
         )

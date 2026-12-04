@@ -30,19 +30,50 @@ except ImportError:
     get_config = None
 
 
+# Leading emoji on the title line -> embed side-bar color, so consecutive
+# notifications are visually distinct even when Discord groups them together.
+_DISCORD_EMBED_COLORS = (
+    ("❌", 0xED4245), ("🚨", 0xED4245), ("🔴", 0xED4245),
+    ("⚠️", 0xF5A623), ("✏️", 0xF5A623), ("📍", 0xF5A623),
+    ("✅", 0x57F287), ("🟢", 0x57F287),
+    ("🟠", 0xF5A623),
+)
+_DISCORD_DEFAULT_COLOR = 0x5865F2  # Discord blurple
+
+
 def _html_to_discord_markdown(text: str) -> str:
-    """Convert the HTML-ish message text built throughout this file (plain
-    text plus <b>/<code> tags) into Discord markdown — Discord has no HTML
-    parse mode, and truncate to its 2000-char message limit."""
+    """Convert HTML-ish text (plain text plus <b>/<code> tags) into Discord
+    markdown — Discord has no HTML parse mode."""
     import html as _html
     import re as _re
 
     content = _re.sub(r"<b>(.*?)</b>", r"**\1**", text, flags=_re.DOTALL)
     content = _re.sub(r"<code>(.*?)</code>", r"`\1`", content, flags=_re.DOTALL)
-    content = _html.unescape(_re.sub(r"<[^>]+>", "", content))
-    if len(content) > 2000:
-        content = content[:1990] + "\n…(截斷)"
-    return content
+    return _html.unescape(_re.sub(r"<[^>]+>", "", content))
+
+
+def _build_discord_embed(text: str) -> dict:
+    """Split a message built as "{emoji} <b>Title</b>\\n\\n body..." (the
+    convention every notification in this file follows) into a Discord embed:
+    title in its own card header with a colored side-bar, body as the
+    description. Plain `content` messages sent back-to-back render with no
+    gap in Discord and look like one wall of text; embeds stay visually
+    separate even when several arrive at once."""
+    import re as _re
+
+    stripped = text.strip()
+    parts = _re.split(r"\n\s*\n", stripped, maxsplit=1)
+    header, body = (parts[0], parts[1]) if len(parts) == 2 else ("", stripped)
+    title = _re.sub(r"<[^>]+>", "", header).strip() or "通知"
+    if len(title) > 256:
+        title = title[:253] + "..."
+
+    description = _html_to_discord_markdown(body)
+    if len(description) > 4096:
+        description = description[:4086] + "\n…(截斷)"
+
+    color = next((c for emoji, c in _DISCORD_EMBED_COLORS if emoji in title), _DISCORD_DEFAULT_COLOR)
+    return {"title": title, "description": description, "color": color}
 
 
 class OptimizedPVEToNetBoxSync:
@@ -173,7 +204,7 @@ class OptimizedPVEToNetBoxSync:
         try:
             url = f"https://discord.com/api/v10/channels/{target_channel_id}/messages"
             headers = {'Authorization': f'Bot {self.discord_bot_token}'}
-            payload = {'content': _html_to_discord_markdown(message)}
+            payload = {'embeds': [_build_discord_embed(message)]}
             response = requests.post(url, json=payload, headers=headers, timeout=10)
             if response.status_code == 200:
                 self._discord_sent = sent + 1
@@ -1353,6 +1384,65 @@ class OptimizedPVEToNetBoxSync:
         m = re.search(r'(?im)^\s*(?:node\s*[:：]\s*|預設放在\s*[:：]?\s*)(\S+)\s*$', description)
         return m.group(1).strip() if m else None
 
+    def _node_recent_tasks(self, node_name: str, max_age_seconds: int = 7200) -> List[Dict]:
+        """Recent PVE tasks on ``node_name``, cached per sync run so every
+        drift/change notification that wants an operator doesn't re-fetch
+        the same task list from the PVE API once per VM."""
+        if not node_name:
+            return []
+        cache = getattr(self, '_recent_tasks_cache', None)
+        if cache is None:
+            cache = self._recent_tasks_cache = {}
+        if node_name in cache:
+            return cache[node_name]
+        try:
+            since_ts = int(time.time()) - max_age_seconds
+            tasks = self.pve_api.nodes(node_name).tasks.get(since=since_ts, limit=200)
+        except Exception as exc:
+            print(f"  ⚠️ 無法取得節點 {node_name} 操作記錄以標示操作者: {exc}")
+            tasks = []
+        cache[node_name] = tasks
+        return tasks
+
+    def _lookup_operator(self, vmid: int, node_name: Optional[str] = None,
+                         task_types: Optional[set] = None, max_age_seconds: int = 7200) -> Optional[str]:
+        """Best-effort: the PVE user who most recently ran a matching
+        (status OK) task against this VM, so a detected change (migration,
+        config/rename/tag/power-state drift, ...) can be attributed to
+        whoever triggered it in Proxmox. Checks ``node_name`` first (cheap,
+        cached); if nothing matches there — e.g. a migration logged on the
+        source node instead of the destination — falls back to every other
+        known node. Returns None when nothing matches at all (changed via an
+        API token, or outside the time window); callers should then omit the
+        operator line rather than guess."""
+        def _match(nodes):
+            candidates = []
+            for node in nodes:
+                for t in self._node_recent_tasks(node, max_age_seconds):
+                    if str(t.get('id', '')) != str(vmid):
+                        continue
+                    if t.get('status') != 'OK':
+                        continue
+                    if task_types and t.get('type') not in task_types:
+                        continue
+                    candidates.append(t)
+            return candidates
+
+        candidates = _match([node_name]) if node_name else []
+        if not candidates:
+            other_nodes = [n for n in self.pve_cache.get('vms_by_node', {}) if n != node_name]
+            candidates = _match(other_nodes)
+        if not candidates:
+            return None
+        candidates.sort(key=lambda t: t.get('endtime') or t.get('starttime') or 0, reverse=True)
+        return candidates[0].get('user')
+
+    @staticmethod
+    def _operator_line(operator: Optional[str]) -> str:
+        """"👤 操作者: ..." line for a notification, or "" when no operator
+        could be determined (omitted rather than shown as "unknown")."""
+        return f"👤 操作者: <code>{operator}</code>\n" if operator else ""
+
     def _write_drift_event(self, vm_name: str, vmid: int, drift_type: str,
                            field_name: str, old_value: str, new_value: str,
                            notified: bool = False):
@@ -1385,9 +1475,11 @@ class OptimizedPVEToNetBoxSync:
             return  # 已有記錄，不是新增
         print(f"🆕 VM {vm_name} 新增偵測 (ID: {vm_id}, 節點: {node_name})")
         self.stats['config_drifts_detected'] += 1
+        operator = self._lookup_operator(vm_id, node_name, task_types={"qmcreate", "qmclone", "qmrestore"})
         new_msg = (
             f"🆕 <b>VM 新增偵測</b>\n\n"
             f"🖥️ 名稱: <b>{vm_name}</b> (ID: {vm_id})\n"
+            f"{self._operator_line(operator)}"
             f"🔀 叢集: {self.cluster_name}\n"
             f"📌 節點: <code>{node_name}</code>\n"
             f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}"
@@ -1415,9 +1507,11 @@ class OptimizedPVEToNetBoxSync:
                     pass
                 print(f"🗑️ VM {vm_name} 刪除偵測 (ID: {vmid}, 上次節點: {node_name})")
                 self.stats['config_drifts_detected'] += 1
+                operator = self._lookup_operator(vmid, info.get('node'), task_types={"qmdestroy"})
                 del_msg = (
                     f"🗑️ <b>VM 刪除偵測</b>\n\n"
                     f"🖥️ 名稱: <b>{vm_name}</b> (ID: {vmid})\n"
+                    f"{self._operator_line(operator)}"
                     f"🔀 叢集: {self.cluster_name}\n"
                     f"📌 上次節點: <code>{node_name}</code>\n"
                     f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
@@ -1718,10 +1812,12 @@ class OptimizedPVEToNetBoxSync:
         if old_name and old_name != vm_name:
             print(f"✏️  VM 更名偵測: {old_name} → {vm_name} (ID: {vm_id})")
             self.stats['config_drifts_detected'] += 1
+            operator = self._lookup_operator(vm_id, current_node)
             rename_msg = (
                 f"✏️ <b>VM 更名偵測</b>\n\n"
                 f"🖥️ 原名稱: <b>{old_name}</b> → <b>{vm_name}</b>\n"
                 f"🔢 ID: {vm_id}\n"
+                f"{self._operator_line(operator)}"
                 f"🔀 叢集: {self.cluster_name}\n"
                 f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}"
             )
@@ -1733,9 +1829,11 @@ class OptimizedPVEToNetBoxSync:
         if old_node and current_node and old_node != current_node:
             print(f"🚚 VM {vm_name} 遷移偵測: {old_node} → {current_node}")
             self.stats['config_drifts_detected'] += 1
+            operator = self._lookup_operator(vm_id, current_node, task_types={"qmmigrate"})
             migration_msg = (
                 f"🚚 <b>VM 遷移偵測</b>\n\n"
                 f"🖥️ 名稱: <b>{vm_name}</b> (ID: {vm_id})\n"
+                f"{self._operator_line(operator)}"
                 f"🔀 叢集: {self.cluster_name}\n"
                 f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
                 f"📤 來源節點: <code>{old_node}</code>\n"
@@ -1765,9 +1863,11 @@ class OptimizedPVEToNetBoxSync:
                 for k, (old_v, new_v) in resized_disks.items():
                     detail += f"🔄 磁碟調整: <code>{k}</code>  {old_v} → {new_v}\n"
                 print(f"💾 VM {vm_name} 磁碟配置變更")
+                operator = self._lookup_operator(vm_id, current_node)
                 disk_msg = (
                     f"💾 <b>VM 磁碟配置變更</b>\n\n"
                     f"🖥️ 名稱: <b>{vm_name}</b> (ID: {vm_id})\n"
+                    f"{self._operator_line(operator)}"
                     f"🔀 叢集: {self.cluster_name}\n"
                     f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
                     f"{detail}"
@@ -1787,9 +1887,11 @@ class OptimizedPVEToNetBoxSync:
             self.stats['config_drifts_detected'] += 1
             print(f"📝 VM {vm_name} 描述變更")
             desc_preview = current_desc[:100] + ('…' if len(current_desc) > 100 else '')
+            operator = self._lookup_operator(vm_id, current_node)
             desc_msg = (
                 f"📝 <b>VM 描述變更</b>\n\n"
                 f"🖥️ 名稱: <b>{vm_name}</b> (ID: {vm_id})\n"
+                f"{self._operator_line(operator)}"
                 f"🔀 叢集: {self.cluster_name}\n"
                 f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
                 f"📄 新描述: <code>{desc_preview}</code>"
@@ -1804,9 +1906,11 @@ class OptimizedPVEToNetBoxSync:
             detail_lines = ""
             for drift in drifts:
                 detail_lines += f"• {drift['field']}: {drift['old']} → {drift['new']} {drift.get('unit', '')}\n"
+            operator = self._lookup_operator(vm_id, current_node)
             hw_msg = (
                 f"🔄 <b>VM 硬體配置變更</b>\n\n"
                 f"🖥️ 名稱: <b>{vm_name}</b> (ID: {vm_id})\n"
+                f"{self._operator_line(operator)}"
                 f"🔀 叢集: {self.cluster_name}\n"
                 f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
                 f"{detail_lines}\n請確認是否為預期變更。"
@@ -1839,7 +1943,7 @@ class OptimizedPVEToNetBoxSync:
         return False
 
     def detect_tag_changes(self, vm_id: int, vm_name: str, current_tags: List[str],
-                           last_config=None) -> List[Dict]:
+                           node_name: str = None, last_config=None) -> List[Dict]:
         if not self.enhanced_mode or not self.state_db:
             return []
         if last_config is None:
@@ -1867,9 +1971,11 @@ class OptimizedPVEToNetBoxSync:
                 detail += f"➕ 新增標籤: <code>{', '.join(added_list)}</code>\n"
             if removed_list:
                 detail += f"➖ 移除標籤: <code>{', '.join(removed_list)}</code>\n"
+            operator = self._lookup_operator(vm_id, node_name)
             tag_msg = (
                 f"🏷️ <b>VM 標籤變更</b>\n\n"
                 f"🖥️ 名稱: <b>{vm_name}</b> (ID: {vm_id})\n"
+                f"{self._operator_line(operator)}"
                 f"🔀 叢集: {self.cluster_name}\n"
                 f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
                 f"{detail}\n請確認是否為預期變更。"
@@ -1882,7 +1988,7 @@ class OptimizedPVEToNetBoxSync:
                     self._write_drift_event(vm_name, vm_id, 'tag_change', 'tags', c['tag'], '', notified=notified)
         return changes
 
-    def detect_ip_change(self, vm_id: int, vm_name: str, current_ip: str):
+    def detect_ip_change(self, vm_id: int, vm_name: str, current_ip: str, node_name: str = None):
         """Compare current primary IP to state_db snapshot; notify and record if changed."""
         if not self.enhanced_mode or not self.state_db:
             return
@@ -1894,9 +2000,11 @@ class OptimizedPVEToNetBoxSync:
             return
         print(f"🌐 VM {vm_name} IP 變更: {old_ip} → {current_ip}")
         self.stats['config_drifts_detected'] += 1
+        operator = self._lookup_operator(vm_id, node_name)
         ip_msg = (
             f"🌐 <b>VM IP 位址變更</b>\n\n"
             f"🖥️ 名稱: <b>{vm_name}</b> (ID: {vm_id})\n"
+            f"{self._operator_line(operator)}"
             f"🔀 叢集: {self.cluster_name}\n"
             f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
             f"🔄 舊 IP: <code>{old_ip}</code>\n"
@@ -2057,17 +2165,18 @@ class OptimizedPVEToNetBoxSync:
         if self.enhanced_mode:
             self.detect_new_vm(int(vm_id), original_vm_name, node_name, last_config=last_config)
         if self.enhanced_mode and tag_names:
-            self.detect_tag_changes(int(vm_id), original_vm_name, tag_names, last_config=last_config)
+            self.detect_tag_changes(int(vm_id), original_vm_name, tag_names, node_name=node_name, last_config=last_config)
         vm_status = vm_data.get('status', '')
         if tag_names and vm_status in ('running', 'stopped'):
             first_tag = tag_names[0].lower()
             node_name = vm_data.get('node', 'unknown')
             if first_tag == '0n' and vm_status == 'stopped':
+                operator = self._lookup_operator(int(vm_id), node_name, task_types={"qmstop", "qmshutdown"})
                 message = f"""
 ⚠️ <b>虛擬機意外關機</b>
 
 🖥️ 名稱: <b>{original_vm_name}</b> (ID: {vm_id})
-📌 節點: {node_name}
+{self._operator_line(operator)}📌 節點: {node_name}
 🏷️ 期望狀態: <code>ON</code>
 🔴 目前狀態: <b>stopped</b>
 
@@ -2076,11 +2185,12 @@ class OptimizedPVEToNetBoxSync:
                 self.stats['power_off_alerts'] += 1
                 self.send_discord_notification(message)
             elif first_tag == '0ff' and vm_status == 'running':
+                operator = self._lookup_operator(int(vm_id), node_name, task_types={"qmstart", "qmreboot"})
                 message = f"""
 ⚠️ <b>虛擬機意外開機</b>
 
 🖥️ 名稱: <b>{original_vm_name}</b> (ID: {vm_id})
-📌 節點: {node_name}
+{self._operator_line(operator)}📌 節點: {node_name}
 🏷️ 期望狀態: <code>OFF</code>
 🟢 目前狀態: <b>running</b>
 
@@ -2096,9 +2206,11 @@ class OptimizedPVEToNetBoxSync:
         if expected_node and expected_node.lower() != node_name.lower():
             print(f"📍 VM {original_vm_name} 節點不符期望: 目前={node_name}, 期望={expected_node}")
             self.stats['node_mismatch_alerts'] += 1
+            operator = self._lookup_operator(int(vm_id), node_name, task_types={"qmmigrate"})
             node_mismatch_msg = (
                 f"📍 <b>VM 節點與 Notes 標記不符</b>\n\n"
                 f"🖥️ 名稱: <b>{original_vm_name}</b> (ID: {vm_id})\n"
+                f"{self._operator_line(operator)}"
                 f"🔀 叢集: {self.cluster_name}\n"
                 f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
                 f"📌 目前節點: <code>{node_name}</code>\n"
@@ -2337,7 +2449,7 @@ class OptimizedPVEToNetBoxSync:
                 except Exception as e:
                     print(f"  設定 VM 主 IP 失敗: {e}")
             if self.enhanced_mode and primary_ip_str:
-                self.detect_ip_change(int(vm_id), original_vm_name, primary_ip_str)
+                self.detect_ip_change(int(vm_id), original_vm_name, primary_ip_str, node_name=node_name)
             self.check_agent_ip_missing(vm_id, original_vm_name, vm_type, is_template,
                                         vm_status, qemu_agent_enabled, primary_ip_str)
             self.check_provisioning_plan(vm_id, original_vm_name, vm_type, qemu_agent_enabled, primary_ip_str)
