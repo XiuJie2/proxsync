@@ -4,10 +4,13 @@ ignore tag), Veeam every VM it backs up (overdue days follow the job name,
 e.g. Everyday); neither looks at the other.
 
 Each PBS server picks its own daily/weekly/monthly cadence tags (any number
-of them, via a NetBox tag selector on that server's edit page); a VM's
-cadence tag sets both its overdue threshold (global, on the PBS backup
-settings page) and how often it is reminded — see PBS_CADENCE_FIELDS in
-utils.py. A cadence with no tags selected on any server is never checked.
+of them, via a NetBox tag selector on that server's edit page); a VM only
+counts for a cadence if it carries *every* tag in that server's selection
+together (e.g. daily = 0N + Online means a VM needs both, not just one). A
+VM's matching cadence sets both its overdue threshold (global, on the PBS
+backup settings page) and how often it is reminded — see PBS_CADENCE_FIELDS
+and pbs_cadence_match in utils.py. A cadence with no tags selected on any
+server is never checked.
 
 PBS alerts are sent after a PBS sync and Veeam alerts after a Veeam sync.
 The Dashboard counts use the same queries, so the numbers it shows are the
@@ -28,7 +31,7 @@ from .utils import (
     VEEAM_JOB_PERIODS,
     get_plugin_config,
     get_threshold,
-    pbs_cadence_field_for_vm,
+    pbs_cadence_match,
     pbs_cadence_tag_ids,
     send_backup_alert,
 )
@@ -88,40 +91,6 @@ def monitored_vms(kind=None):
     return qs.distinct()
 
 
-def pbs_cadence_overdue_q(vm_prefix="", status_prefix=""):
-    """Q for a PBS backup older than its VM's cadence threshold (daily,
-    weekly or monthly tag, as picked on any enabled PBS server); VMs with
-    none of the tags never match here. ``vm_prefix`` reaches the VM's tags
-    and ``status_prefix`` the backup status's ``last_backup`` field, both
-    relative to the queryset's model.
-
-    Used only for the cross-server VM-level alert (PveBackupStatus has no
-    single server to pin cadence to, so any enabled server's tags count). A
-    specific server's own backup status uses PbsBackupStatus.is_stale
-    instead, which scopes cadence to that one server's own tags."""
-    now = timezone.now()
-    q = Q(pk__in=[])
-    for tag_field, days_key in PBS_CADENCE_FIELDS:
-        tag_ids = pbs_cadence_tag_ids(tag_field)
-        days = get_threshold(days_key)
-        if not tag_ids or not days:
-            continue
-        cutoff = now - datetime.timedelta(days=days)
-        q |= Q(**{f"{vm_prefix}tags__pk__in": tag_ids}) & Q(
-            **{f"{status_prefix}last_backup__lt": cutoff}
-        )
-    return q
-
-
-def pbs_alert_q(prefix=""):
-    """Q (on VirtualMachine, or on a model reaching it via ``prefix``) for VMs
-    whose PBS backup is overdue or which have never been backed up by PBS."""
-    never = Q(**{f"{prefix}pve_backup_status__isnull": True}) | Q(
-        **{f"{prefix}pve_backup_status__last_backup__isnull": True}
-    )
-    return never | pbs_cadence_overdue_q(vm_prefix=prefix, status_prefix=f"{prefix}pve_backup_status__")
-
-
 def veeam_stale_q(prefix=""):
     """Q on VeeamBackupStatus (or a model reaching it via ``prefix``) for rows
     with no restore point or one older than the job's overdue days; the same
@@ -153,7 +122,20 @@ def veeam_alert_q(prefix=""):
 
 
 def pbs_alert_vms():
-    return monitored_vms("pbs").filter(pbs_alert_q()).select_related("cluster", "pve_backup_status")
+    """VMs monitored for PBS whose backup is overdue or missing, one row per
+    VM. Matches PveBackupStatus.is_stale (which cadence-scopes via
+    pbs_cadence_match), evaluated in Python rather than as a Q: "every tag in
+    one server's selection together" can't be expressed as a single query
+    filter across several servers' selections OR'd together."""
+    from virtualization.models import VirtualMachine
+
+    candidates = monitored_vms("pbs").select_related("pve_backup_status").prefetch_related("tags")
+    matching_ids = [
+        vm.pk
+        for vm in candidates
+        if (status := getattr(vm, "pve_backup_status", None)) is None or status.is_stale
+    ]
+    return VirtualMachine.objects.filter(pk__in=matching_ids).select_related("cluster", "pve_backup_status")
 
 
 def veeam_alert_statuses(server=None):
@@ -183,8 +165,8 @@ def _cluster_labels():
 
 def _pbs_alert_interval(vm):
     """How often an overdue PBS VM is reminded again: once a day/week/month
-    for the matching cadence tag (default: daily)."""
-    field = pbs_cadence_field_for_vm(vm)
+    for the matching cadence tag selection (default: daily)."""
+    field, _names = pbs_cadence_match(vm)
     return _PBS_CADENCE_INTERVALS.get(field, ALERT_INTERVAL)
 
 
@@ -195,8 +177,6 @@ def _send_per_vm(kind, product, items):
     when its problem changes (a different ``signature``, e.g. a new failed
     run). Returns the number of VMs reminded."""
     labels = _cluster_labels()
-    # Only PBS monitoring is limited to VMs with the watch tag.
-    watch_tag = get_plugin_config("backup_watch_tag", "") if product == "PBS" else ""
     sent = 0
     for vm, problems, signature in items:
         key = f"pve_sync:backup_alert:{kind}:{vm.pk}"
@@ -213,7 +193,6 @@ def _send_per_vm(kind, product, items):
             f"🔀 叢集: {html.escape(cluster)}\n"
             f"📅 時間: {timezone.localtime().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
             + "\n".join(f"⏰ {html.escape(p)}" for p in problems)
-            + (f"\n（標記 {html.escape(watch_tag)}，需定期備份）" if watch_tag else "")
             + f"\n⚠️ 請確認 {product} 備份任務是否正常執行。"
         )
         if send_backup_alert(text) is not True:
@@ -229,7 +208,10 @@ def send_pbs_overdue_alerts():
     per VM. Returns the number of VMs reminded."""
     items = []
     for vm in pbs_alert_vms().order_by("name"):
-        cadence = _PBS_CADENCE_LABELS.get(pbs_cadence_field_for_vm(vm), "每週")
+        field, tag_names = pbs_cadence_match(vm)
+        cadence = _PBS_CADENCE_LABELS.get(field, "每週")
+        if tag_names:
+            cadence = f"{cadence}，標籤: {', '.join(tag_names)}"
         status = getattr(vm, "pve_backup_status", None)
         if status is not None and status.last_backup:
             problem = f"PBS（{cadence}）：已 {status.backup_age_days} 天未備份"

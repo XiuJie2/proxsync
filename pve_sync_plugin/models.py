@@ -572,22 +572,24 @@ class PbsServerConfig(SecretMaskMixin, NetBoxModel):
     backup_tags_daily = models.ManyToManyField(
         to="extras.Tag", related_name="+", blank=True,
         help_text=(
-            "VM 標籤（可複選）：與監控標籤（Settings 頁）同時存在時，此 VM 在本伺服器上需要每日備份；"
+            "VM 標籤（可複選）：VM 需同時具備「此處選擇的全部標籤」且有監控標籤（Settings 頁）"
+            "才在本伺服器上需要每日備份（例如選 0N + Online，VM 要兩個都有才算，只有 0N 不算）；"
             "未選擇任何標籤則不檢查每日備份"
         ),
     )
     backup_tags_weekly = models.ManyToManyField(
         to="extras.Tag", related_name="+", blank=True,
         help_text=(
-            "VM 標籤（可複選）：與監控標籤（Settings 頁）同時存在時，此 VM 在本伺服器上需要每週備份；"
+            "VM 標籤（可複選）：VM 需同時具備「此處選擇的全部標籤」且有監控標籤（Settings 頁）"
+            "才在本伺服器上需要每週備份（例如選 0N + Beta，VM 要兩個都有才算，只有 0N 不算）；"
             "未選擇任何標籤則不檢查每週備份"
         ),
     )
     backup_tags_monthly = models.ManyToManyField(
         to="extras.Tag", related_name="+", blank=True,
         help_text=(
-            "VM 標籤（可複選）：與監控標籤（Settings 頁）同時存在時，此 VM 在本伺服器上需要每月備份；"
-            "未選擇任何標籤則不檢查每月備份"
+            "VM 標籤（可複選）：VM 需同時具備「此處選擇的全部標籤」且有監控標籤（Settings 頁）"
+            "才在本伺服器上需要每月備份；未選擇任何標籤則不檢查每月備份"
         ),
     )
     last_sync = models.DateTimeField(null=True, blank=True)

@@ -111,41 +111,67 @@ PBS_CADENCE_FIELDS = (
 )
 
 
-def pbs_cadence_tag_ids(tag_field, server=None):
-    """PKs of the NetBox tags selected for ``tag_field`` (one of the M2M
-    field names in PBS_CADENCE_FIELDS). With ``server`` (a PbsServerConfig),
-    only that server's own tags count — the right scope for one server's own
-    backup status; without it, the union across all enabled PBS servers (any
-    one of them claiming the tag is enough for the VM-level alert, which
-    isn't tied to a single server)."""
-    if server is not None:
-        return set(getattr(server, tag_field).values_list("pk", flat=True))
-
+def _pbs_cadence_candidates(tag_field, server=None):
+    """(tag_ids, tag_names) pairs for ``tag_field`` to test a VM's tags
+    against: one for ``server``'s own selection, or one per enabled PBS
+    server's own non-empty selection when ``server`` is None. Kept per-server
+    rather than unioned, because a VM must match one *whole* selection (every
+    tag in it, not just one) and different servers can pick different tags
+    for the same cadence."""
     from .models import PbsServerConfig
 
-    return set(
-        PbsServerConfig.objects.filter(enabled=True)
-        .exclude(**{f"{tag_field}__isnull": True})
-        .values_list(tag_field, flat=True)
-    )
+    servers = [server] if server is not None else PbsServerConfig.objects.filter(enabled=True)
+    candidates = []
+    for s in servers:
+        names = list(getattr(s, tag_field).values_list("name", flat=True))
+        if names:
+            candidates.append((set(getattr(s, tag_field).values_list("pk", flat=True)), names))
+    return candidates
+
+
+def pbs_cadence_tag_ids(tag_field, server=None):
+    """PKs of every tag selected for ``tag_field`` (one of the M2M field
+    names in PBS_CADENCE_FIELDS), across the relevant server(s). This is only
+    a loose union — "is any cadence tag configured at all" — for broad
+    prefilters (e.g. monitored_vms); the actual per-VM match is
+    pbs_cadence_match, which requires a *whole* selection's tags together."""
+    ids = set()
+    for tag_ids, _names in _pbs_cadence_candidates(tag_field, server=server):
+        ids |= tag_ids
+    return ids
+
+
+def pbs_cadence_match(vm, server=None):
+    """(cadence_field, tag_names) for the tightest cadence (daily, then
+    weekly, then monthly) whose entire tag selection ``vm`` carries — e.g. a
+    server picking 0N + Online for "daily" means a VM needs both tags
+    together, not just one of them, to be checked daily. With ``server``,
+    only that PBS server's own selection counts; without it, every enabled
+    server's own selection is checked and the first match wins.
+    ``tag_names`` are the tags that actually matched, for display in alerts.
+    (None, []) if nothing configured matches."""
+    vm_tag_ids = set(vm.tags.values_list("pk", flat=True))
+    for tag_field, _ in PBS_CADENCE_FIELDS:
+        for tag_ids, names in _pbs_cadence_candidates(tag_field, server=server):
+            if tag_ids.issubset(vm_tag_ids):
+                return tag_field, names
+    return None, []
 
 
 def pbs_cadence_field_for_vm(vm, server=None):
     """Which cadence tag field (backup_tags_daily/_weekly/_monthly) covers
-    ``vm``, tightest cadence first; None if no configured tag matches. With
-    ``server``, only that PBS server's own tags are considered."""
-    for tag_field, _ in PBS_CADENCE_FIELDS:
-        tag_ids = pbs_cadence_tag_ids(tag_field, server=server)
-        if tag_ids and vm.tags.filter(pk__in=tag_ids).exists():
-            return tag_field
-    return None
+    ``vm`` — see pbs_cadence_match for the matching rule (a VM must carry
+    *every* tag in a server's selection, not just one of them). None if
+    nothing configured matches."""
+    return pbs_cadence_match(vm, server=server)[0]
 
 
 def pbs_overdue_days_for_vm(vm, server=None):
     """Days without a PBS backup before ``vm`` counts as overdue, based on
-    whether it carries a daily, weekly or monthly cadence tag (None = not
-    checked, no configured tag matches). Pass ``server`` to scope the check
-    to that one PBS server's own tags (e.g. for PbsBackupStatus.is_stale)."""
+    whether it carries a daily, weekly or monthly cadence tag selection in
+    full (None = not checked, no configured selection matches). Pass
+    ``server`` to scope the check to that one PBS server's own tags (e.g. for
+    PbsBackupStatus.is_stale)."""
     field = pbs_cadence_field_for_vm(vm, server=server)
     if not field:
         return None
