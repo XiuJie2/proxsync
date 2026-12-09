@@ -134,6 +134,35 @@ def run_sync_job(job_id):
             pass
 
 
+def _webhook_cluster_name(event):
+    """The PVE cluster a webhook event came from.
+
+    Uses the payload's "cluster" field when it names a configured cluster,
+    otherwise the cluster whose NetBox node device matches the event's node
+    (node devices may carry a "-<cluster>" suffix when the name is taken).
+    Falls back to the default cluster when that is missing or ambiguous.
+    """
+    from dcim.models import Device
+
+    configs = list(PveClusterConfig.objects.filter(enabled=True))
+    wanted = str((event.raw_data or {}).get("cluster") or "").strip()
+    for cfg in configs:
+        if wanted and cfg.name == wanted:
+            return cfg.name
+
+    node = (event.node or "").strip()
+    if node:
+        by_cluster_id = {cfg.netbox_cluster_id: cfg for cfg in configs if cfg.netbox_cluster_id}
+        matches = {
+            by_cluster_id[cluster_id].name
+            for name, cluster_id in Device.objects.filter(cluster_id__in=by_cluster_id).values_list("name", "cluster_id")
+            if name.lower() == node.lower() or name.lower() == f"{node}-{by_cluster_id[cluster_id].name}".lower()
+        }
+        if len(matches) == 1:
+            return matches.pop()
+    return get_plugin_config("default_cluster_name", "default")
+
+
 def process_webhook_event(event_id):
     event = PveWebhookEvent.objects.get(pk=event_id)
     if event.processed:
@@ -152,7 +181,7 @@ def process_webhook_event(event_id):
 
     if should_sync:
         sync_job = PveSyncJob.objects.create(
-            cluster_name=get_plugin_config("default_cluster_name", "default"),
+            cluster_name=_webhook_cluster_name(event),
             status="pending",
             trigger="webhook",
             details={"webhook_event_id": event.id, "vmid": event.vmid},

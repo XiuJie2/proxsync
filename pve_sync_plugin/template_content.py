@@ -57,14 +57,15 @@ class VmTaskLogPanel(PluginTemplateExtension):
         except (ValueError, TypeError):
             return ""
 
-        qs = PveVmTaskLog.objects.filter(vmid=vmid)
+        # VMIDs repeat across PVE clusters: only show this VM's own cluster.
         cluster_config = None
         if vm.cluster_id:
             cluster_config = PveClusterConfig.objects.filter(
-                netbox_cluster_id=vm.cluster_id, enabled=True,
+                netbox_cluster_id=vm.cluster_id,
             ).first()
-        if cluster_config:
-            qs = qs.filter(cluster_name=cluster_config.name)
+        if not cluster_config:
+            return ""
+        qs = PveVmTaskLog.objects.filter(vmid=vmid, cluster_name=cluster_config.name)
 
         task_logs = qs.order_by("-start_time")[:30]
 

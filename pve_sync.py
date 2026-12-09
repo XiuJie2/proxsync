@@ -2390,6 +2390,9 @@ class OptimizedPVEToNetBoxSync:
             # 清理衝突的 vm_id
             conflicting_vms = []
             for nb_vm in self.nb_cache['virtual_machines'].values():
+                # 不同叢集本來就可能使用相同 VMID，只有本叢集內的才算衝突。
+                if getattr(getattr(nb_vm, 'cluster', None), 'id', None) != cluster['id']:
+                    continue
                 if hasattr(nb_vm, 'custom_fields') and nb_vm.custom_fields:
                     existing_vm_id = nb_vm.custom_fields.get('vm_id')
                     if existing_vm_id == vm_data['vmid']:
