@@ -60,7 +60,6 @@ class PvePluginSettingsForm(NetBoxModelForm):
             "discord_channel_id",
             "discord_channel_id_backup",
             "webhook_secret",
-            "backup_watch_tag",
             "backup_ignore_tag",
             "sync_failure_alert_count",
             "default_cluster_name",
@@ -92,12 +91,6 @@ class PvePluginSettingsForm(NetBoxModelForm):
                 "Leave blank to route these into the channel ID above instead."
             ),
             "webhook_secret": "HMAC shared secret for PVE webhook signature verification",
-            "backup_watch_tag": (
-                "VM tag that opts a VM into PBS backup-overdue monitoring (case-insensitive). "
-                "A VM also needs the daily/weekly/monthly tag configured on one of its PBS "
-                "servers' own edit pages to actually be monitored. Leave blank to disable "
-                "PBS backup-overdue alerts. Veeam does not use this tag."
-            ),
             "backup_ignore_tag": (
                 "VM tag that excludes a VM from PBS backup-overdue checks "
                 "(case-insensitive) — for VMs that don't need backups. Takes priority "
@@ -128,17 +121,9 @@ class _BackupSettingsForm(forms.ModelForm):
 
 
 class PbsBackupSettingsForm(_BackupSettingsForm):
-    backup_clusters_pbs = DynamicModelMultipleChoiceField(
-        queryset=Cluster.objects.all(),
-        required=False,
-        label="監控叢集",
-        help_text="只監控這些叢集的 VM（不選 = 全部叢集）",
-    )
-
     class Meta:
         model = PvePluginSettings
         fields = (
-            "backup_clusters_pbs",
             "backup_overdue_days_pbs_daily",
             "backup_overdue_days_pbs",
             "backup_overdue_days_pbs_monthly",
@@ -149,9 +134,9 @@ class PbsBackupSettingsForm(_BackupSettingsForm):
             "backup_overdue_days_pbs_monthly": "每月備份逾期天數",
         }
         help_texts = {
-            "backup_overdue_days_pbs_daily": "標記每日標籤的 VM，超過幾天沒有新備份視為逾期（0 = 不檢查）",
-            "backup_overdue_days_pbs": "標記每週標籤的 VM，超過幾天沒有新備份視為逾期（0 = 不檢查）",
-            "backup_overdue_days_pbs_monthly": "標記每月標籤的 VM，超過幾天沒有新備份視為逾期（0 = 不檢查）",
+            "backup_overdue_days_pbs_daily": "符合 PBS 伺服器每日標籤的 VM，超過幾天沒有新備份視為逾期（0 = 不檢查）",
+            "backup_overdue_days_pbs": "符合 PBS 伺服器每週標籤的 VM，超過幾天沒有新備份視為逾期（0 = 不檢查）",
+            "backup_overdue_days_pbs_monthly": "符合 PBS 伺服器每月標籤的 VM，超過幾天沒有新備份視為逾期（0 = 不檢查）",
         }
 
 
@@ -308,13 +293,23 @@ class PbsServerConfigForm(NetBoxModelForm):
         label="NetBox Device",
         help_text="這台 PBS 的實體設備；留空時同步會依節點名稱自動尋找並關聯",
     )
+    backup_clusters = DynamicModelMultipleChoiceField(
+        queryset=Cluster.objects.all(),
+        required=False,
+        label="備份檢查的叢集",
+        help_text=(
+            "這台 PBS 負責備份的 PVE 叢集（可複選）。逾期檢查只看這些叢集的 VM，"
+            "同步時也只把備份對應到這些叢集的 VM（不同叢集 VMID 重複時才對得準）；"
+            "不選 = 不檢查任何叢集（備份仍會同步記錄）"
+        ),
+    )
     backup_tags_daily = DynamicModelMultipleChoiceField(
         queryset=Tag.objects.all(),
         required=False,
         label="每日備份標籤",
         help_text=(
-            "VM 標籤（可複選，與 NetBox 標籤連動）：與 Settings 頁的監控標籤同時存在時，"
-            "此 VM 需要每日備份（每日檢查、提醒一次）；未選標籤則不檢查每日備份"
+            "VM 標籤（可複選，與 NetBox 標籤連動）：「備份檢查的叢集」中同時具備全部所選標籤的 VM，"
+            "需要每日備份（每日檢查、提醒一次）；未選標籤則不檢查每日備份"
         ),
     )
     backup_tags_weekly = DynamicModelMultipleChoiceField(
@@ -322,8 +317,8 @@ class PbsServerConfigForm(NetBoxModelForm):
         required=False,
         label="每週備份標籤",
         help_text=(
-            "VM 標籤（可複選，與 NetBox 標籤連動）：與 Settings 頁的監控標籤同時存在時，"
-            "此 VM 需要每週備份（每週檢查、提醒一次）；未選標籤則不檢查每週備份"
+            "VM 標籤（可複選，與 NetBox 標籤連動）：「備份檢查的叢集」中同時具備全部所選標籤的 VM，"
+            "需要每週備份（每週檢查、提醒一次）；未選標籤則不檢查每週備份"
         ),
     )
     backup_tags_monthly = DynamicModelMultipleChoiceField(
@@ -331,8 +326,8 @@ class PbsServerConfigForm(NetBoxModelForm):
         required=False,
         label="每月備份標籤",
         help_text=(
-            "VM 標籤（可複選，與 NetBox 標籤連動）：與 Settings 頁的監控標籤同時存在時，"
-            "此 VM 需要每月備份（每月檢查、提醒一次）；未選標籤則不檢查每月備份"
+            "VM 標籤（可複選，與 NetBox 標籤連動）：「備份檢查的叢集」中同時具備全部所選標籤的 VM，"
+            "需要每月備份（每月檢查、提醒一次）；未選標籤則不檢查每月備份"
         ),
     )
 
@@ -350,6 +345,7 @@ class PbsServerConfigForm(NetBoxModelForm):
             "netbox_device",
             "enabled",
             "sync_schedule",
+            "backup_clusters",
             "backup_tags_daily",
             "backup_tags_weekly",
             "backup_tags_monthly",
@@ -449,7 +445,7 @@ class PbsBackupStatusFilterForm(NetBoxModelFilterSetForm):
         label="PBS Server",
     )
     stale = forms.NullBooleanField(required=False, label="Stale (overdue)")
-    monitored = forms.NullBooleanField(required=False, label="Monitored (watch tag)")
+    monitored = forms.NullBooleanField(required=False, label="Monitored")
 
 
 class VeeamBackupStatusFilterForm(NetBoxModelFilterSetForm):

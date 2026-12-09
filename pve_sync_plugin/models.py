@@ -208,10 +208,10 @@ class PveBackupStatus(NetBoxModel):
     def is_stale(self):
         from .utils import pbs_overdue_days_for_vm
 
-        if not self.last_backup:
-            return True
         days = pbs_overdue_days_for_vm(self.vm)
-        return bool(days) and self.backup_age_days > days
+        if not days:  # not checked: no matching server, cluster or tags
+            return False
+        return not self.last_backup or self.backup_age_days > days
 
 
 class PbsBackupStatus(NetBoxModel):
@@ -260,10 +260,10 @@ class PbsBackupStatus(NetBoxModel):
     def is_stale(self):
         from .utils import pbs_overdue_days_for_vm
 
-        if not self.last_backup:
-            return True
         days = pbs_overdue_days_for_vm(self.vm, self.server)
-        return bool(days) and self.backup_age_days > days
+        if not days:  # not checked: no matching server, cluster or tags
+            return False
+        return not self.last_backup or self.backup_age_days > days
 
 
 class PveDriftEvent(NetBoxModel):
@@ -332,36 +332,25 @@ class PvePluginSettings(SecretMaskMixin, NetBoxModel):
     )
     webhook_secret = models.CharField(max_length=200, blank=True)
 
-    backup_watch_tag = models.CharField(
-        max_length=50, default="0N", blank=True,
-        help_text=(
-            "VM 標籤：PBS 備份監控的必要標籤，須再搭配該 PBS 伺服器設定的每日/每週/每月標籤其中之一"
-            "才會被監控（留空則停用備份逾期監控）。每日/每週/每月標籤請到各 PBS 伺服器的設定頁編輯。"
-        ),
-    )
     backup_ignore_tag = models.CharField(
         max_length=50, default="NO-Backup", blank=True,
         help_text="VM 標籤：有此標籤的 VM 一律忽略備份逾期檢查（不需要備份），優先於每日/每週/每月標籤",
     )
     backup_overdue_days_pbs_daily = models.PositiveIntegerField(
         default=1,
-        help_text="每日備份 VM（監控標籤 + 每日標籤）超過幾天沒有新備份視為逾期（0 = 不檢查）",
+        help_text="符合 PBS 伺服器每日標籤的 VM 超過幾天沒有新備份視為逾期（0 = 不檢查）",
     )
     backup_overdue_days_pbs = models.PositiveIntegerField(
         default=7,
-        help_text="每週備份 VM（監控標籤 + 每週標籤）超過幾天沒有新備份視為逾期（0 = 不檢查）",
+        help_text="符合 PBS 伺服器每週標籤的 VM 超過幾天沒有新備份視為逾期（0 = 不檢查）",
     )
     backup_overdue_days_pbs_monthly = models.PositiveIntegerField(
         default=31,
-        help_text="每月備份 VM（監控標籤 + 每月標籤）超過幾天沒有新備份視為逾期（0 = 不檢查）",
+        help_text="符合 PBS 伺服器每月標籤的 VM 超過幾天沒有新備份視為逾期（0 = 不檢查）",
     )
     backup_overdue_days_veeam = models.PositiveIntegerField(
         default=7,
         help_text="Veeam 超過幾天沒有新還原點視為逾期（0 = 不檢查）",
-    )
-    backup_clusters_pbs = models.ManyToManyField(
-        "virtualization.Cluster", blank=True, related_name="+",
-        help_text="只監控這些叢集的 VM 的 PBS 備份逾期（不選 = 全部叢集）",
     )
     backup_clusters_veeam = models.ManyToManyField(
         "virtualization.Cluster", blank=True, related_name="+",
@@ -569,10 +558,18 @@ class PbsServerConfig(SecretMaskMixin, NetBoxModel):
         choices=SyncScheduleChoices,
         default=SyncScheduleChoices.DISABLED,
     )
+    backup_clusters = models.ManyToManyField(
+        "virtualization.Cluster", blank=True, related_name="+",
+        help_text=(
+            "這台 PBS 負責備份的 PVE 叢集（可複選）。逾期檢查只看這些叢集的 VM，"
+            "同步時也只把備份對應到這些叢集的 VM（不同叢集 VMID 重複時才對得準）；"
+            "不選 = 不檢查任何叢集（備份仍會同步記錄）"
+        ),
+    )
     backup_tags_daily = models.ManyToManyField(
         to="extras.Tag", related_name="+", blank=True,
         help_text=(
-            "VM 標籤（可複選）：VM 需同時具備「此處選擇的全部標籤」且有監控標籤（Settings 頁）"
+            "VM 標籤（可複選）：「備份檢查的叢集」中的 VM 需同時具備「此處選擇的全部標籤」"
             "才在本伺服器上需要每日備份（例如選 0N + Online，VM 要兩個都有才算，只有 0N 不算）；"
             "未選擇任何標籤則不檢查每日備份"
         ),
@@ -580,7 +577,7 @@ class PbsServerConfig(SecretMaskMixin, NetBoxModel):
     backup_tags_weekly = models.ManyToManyField(
         to="extras.Tag", related_name="+", blank=True,
         help_text=(
-            "VM 標籤（可複選）：VM 需同時具備「此處選擇的全部標籤」且有監控標籤（Settings 頁）"
+            "VM 標籤（可複選）：「備份檢查的叢集」中的 VM 需同時具備「此處選擇的全部標籤」"
             "才在本伺服器上需要每週備份（例如選 0N + Beta，VM 要兩個都有才算，只有 0N 不算）；"
             "未選擇任何標籤則不檢查每週備份"
         ),
@@ -588,7 +585,7 @@ class PbsServerConfig(SecretMaskMixin, NetBoxModel):
     backup_tags_monthly = models.ManyToManyField(
         to="extras.Tag", related_name="+", blank=True,
         help_text=(
-            "VM 標籤（可複選）：VM 需同時具備「此處選擇的全部標籤」且有監控標籤（Settings 頁）"
+            "VM 標籤（可複選）：「備份檢查的叢集」中的 VM 需同時具備「此處選擇的全部標籤」"
             "才在本伺服器上需要每月備份；未選擇任何標籤則不檢查每月備份"
         ),
     )
@@ -628,6 +625,20 @@ class PbsServerConfig(SecretMaskMixin, NetBoxModel):
 
     def _tags_display(self, field_name):
         return ", ".join(getattr(self, field_name).values_list("name", flat=True)) or "—"
+
+    @property
+    def backup_clusters_display(self):
+        return ", ".join(self.backup_clusters.values_list("name", flat=True)) or "未設定（不檢查）"
+
+    def backup_cluster_ids(self):
+        """PKs of the clusters this server checks; empty set = none."""
+        if not hasattr(self, "_backup_cluster_ids"):
+            self._backup_cluster_ids = set(self.backup_clusters.values_list("pk", flat=True))
+        return self._backup_cluster_ids
+
+    def covers_vm(self, vm):
+        """Whether ``vm`` is in one of the clusters this server checks (none chosen = no VM)."""
+        return vm.cluster_id in self.backup_cluster_ids()
 
     @property
     def backup_tags_daily_display(self):

@@ -16,7 +16,7 @@
     <form method="post">
       {% csrf_token %}
       <div class="card mb-3">
-        <h5 class="card-header">監控範圍與告警門檻</h5>
+        <h5 class="card-header">{% if uses_tags %}告警門檻{% else %}監控範圍與告警門檻{% endif %}</h5>
         <div class="card-body">
           {% for field in form.visible_fields %}
             {% render_field field %}
@@ -34,20 +34,12 @@
 
   <div class="col-md-6">
     <div class="card mb-3">
-      <h5 class="card-header">{% if uses_tags %}監控標籤與共用設定{% else %}共用設定{% endif %}</h5>
+      <h5 class="card-header">{% if uses_tags %}忽略標籤與共用設定{% else %}共用設定{% endif %}</h5>
       <table class="table table-hover attr-table mb-0">
         {% if uses_tags %}
         <tr>
-          <th scope="row">監控標籤</th>
-          <td>{% if settings_obj.backup_watch_tag %}<code>{{ settings_obj.backup_watch_tag }}</code>{% else %}<span class="text-muted">未設定（不發逾期告警）</span>{% endif %}</td>
-        </tr>
-        <tr>
           <th scope="row">忽略標籤</th>
           <td>{% if settings_obj.backup_ignore_tag %}<code>{{ settings_obj.backup_ignore_tag }}</code>{% else %}<span class="text-muted">—</span>{% endif %}</td>
-        </tr>
-        <tr>
-          <th scope="row">每日/每週/每月標籤</th>
-          <td><span class="text-muted">各 <a href="{% url 'plugins:pve_sync_plugin:pbsserverconfig_list' %}">PBS 伺服器</a> 自行設定</span></td>
         </tr>
         {% endif %}
         <tr>
@@ -60,10 +52,39 @@
         </tr>
       </table>
       <div class="card-footer small text-muted">
-        {% if uses_tags %}監控標籤只用於 PBS，Veeam 不看標籤。{% else %}Veeam 監控所有它有備份的 VM，不看 PBS 的監控標籤與忽略標籤。{% endif %}
+        {% if uses_tags %}忽略標籤只用於 PBS，Veeam 不看標籤。{% else %}Veeam 監控所有它有備份的 VM，不看 PBS 的標籤。{% endif %}
         這些設定請到 <a href="{% url 'plugins:pve_sync_plugin:settings' %}">Settings</a> 修改。
       </div>
     </div>
+    {% if pbs_servers is not None %}
+    <div class="card mb-3">
+      <h5 class="card-header">各 PBS 伺服器的檢查範圍</h5>
+      {% if pbs_servers %}
+      <table class="table table-sm table-hover mb-0 align-middle">
+        <thead class="table-light">
+          <tr><th>伺服器</th><th>叢集</th><th>每日</th><th>每週</th><th>每月</th><th></th></tr>
+        </thead>
+        <tbody>
+          {% for pbs in pbs_servers %}
+          <tr{% if not pbs.enabled %} class="text-muted"{% endif %}>
+            <td><a href="{{ pbs.get_absolute_url }}">{{ pbs.name }}</a>{% if not pbs.enabled %} <span class="badge text-bg-secondary">停用</span>{% endif %}</td>
+            <td>{% for c in pbs.backup_clusters.all %}{{ c.name }}{% if not forloop.last %}, {% endif %}{% empty %}<span class="text-warning">未設定（不檢查）</span>{% endfor %}</td>
+            <td>{% for t in pbs.backup_tags_daily.all %}<span class="badge" style="background-color: #{{ t.color|default:'9e9e9e' }}">{{ t.name }}</span> {% empty %}<span class="text-muted">—</span>{% endfor %}</td>
+            <td>{% for t in pbs.backup_tags_weekly.all %}<span class="badge" style="background-color: #{{ t.color|default:'9e9e9e' }}">{{ t.name }}</span> {% empty %}<span class="text-muted">—</span>{% endfor %}</td>
+            <td>{% for t in pbs.backup_tags_monthly.all %}<span class="badge" style="background-color: #{{ t.color|default:'9e9e9e' }}">{{ t.name }}</span> {% empty %}<span class="text-muted">—</span>{% endfor %}</td>
+            <td class="text-end"><a href="{% url 'plugins:pve_sync_plugin:pbsserverconfig_edit' pbs.pk %}" class="btn btn-sm btn-outline-primary" title="編輯"><i class="mdi mdi-pencil"></i></a></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <div class="card-body text-muted">尚未新增 PBS 伺服器。</div>
+      {% endif %}
+      <div class="card-footer small text-muted">
+        叢集與每日/每週/每月標籤由每台 PBS 各自設定：只檢查所選叢集中、同時具備某組全部標籤的 VM；沒選叢集的伺服器不檢查任何 VM。同步時也只把備份對應到所選叢集的 VM（VMID 跨叢集重複時才對得準）。停用的伺服器不檢查。
+      </div>
+    </div>
+    {% endif %}
     <a href="{{ list_url }}" class="btn btn-sm btn-outline-secondary">
       <i class="mdi mdi-server"></i> 伺服器列表
     </a>

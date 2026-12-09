@@ -202,7 +202,7 @@ class PbsBackupStatusFilterSet(NetBoxModelFilterSet):
         return queryset.filter(pk__in=stale_pks) if value else queryset.exclude(pk__in=stale_pks)
 
     def filter_monitored(self, queryset, name, value):
-        """VMs monitored for PBS backups (watch tag, not ignore tag, monitored cluster)."""
+        """VMs monitored for PBS backups (a PBS server's tags and clusters, not the ignore tag)."""
         from .backup_alerts import monitored_vms
 
         monitored = Q(vm__in=monitored_vms("pbs").values("pk"))

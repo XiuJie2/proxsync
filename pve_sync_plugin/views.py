@@ -202,7 +202,6 @@ class DashboardView(PermissionRequiredMixin, View):
             "pbs_overdue_days_daily": pbs_overdue_days_daily,
             "pbs_overdue_days_weekly": pbs_overdue_days_weekly,
             "pbs_overdue_days_monthly": pbs_overdue_days_monthly,
-            "backup_watch_tag": get_plugin_config("backup_watch_tag", ""),
             "veeam_overdue_days": veeam_overdue_days,
             "total_nodes": total_nodes,
             "online_nodes": online_nodes,
@@ -329,7 +328,6 @@ class PbsServerConfigView(generic.ObjectView):
             "backup_stale_count": PbsBackupStatusFilterSet(
                 {"stale": True, "monitored": True}, statuses
             ).qs.count(),
-            "backup_watch_tag": get_plugin_config("backup_watch_tag", ""),
             "backup_errors": (last_job.details or {}).get("backup_errors", []) if last_job else [],
             "last_backup_job": last_job,
         }
@@ -614,6 +612,11 @@ class _BackupSettingsView(PermissionRequiredMixin, View):
             "list_url": reverse(f"plugins:pve_sync_plugin:{self.list_url_name}"),
             "settings_obj": settings_obj,
             "uses_tags": self.uses_tags,
+            "pbs_servers": (
+                PbsServerConfig.objects.prefetch_related(
+                    "backup_clusters", "backup_tags_daily", "backup_tags_weekly", "backup_tags_monthly"
+                ) if self.uses_tags else None
+            ),
         })
 
     def get(self, request):

@@ -61,31 +61,34 @@ _PRODUCT_ICONS = {"PBS": "🟠", "Veeam": "🟢"}
 
 
 def monitored_vms(kind=None):
-    """VMs monitored for backups. PBS: VMs with the watch tag and with a
-    daily, weekly or monthly cadence tag (as picked on any enabled PBS
-    server), minus the ignore tag. Veeam: every VM (the tags are PBS-only).
-    With ``kind`` ("pbs" or "veeam"), only VMs in the clusters chosen on that
-    product's backup settings page (none chosen = all clusters)."""
+    """VMs monitored for backups. PBS: VMs in a cluster that some enabled PBS
+    server checks (its own cluster selection; none chosen = that server checks
+    nothing) and carrying one of the daily, weekly or monthly tags picked on an
+    enabled PBS server, minus the ignore tag. This is a broad prefilter: the
+    exact rule (every tag of one server's selection, that server covering the
+    VM's cluster) is pbs_cadence_match, applied by is_stale. Veeam: every VM
+    (the tags are PBS-only), limited to the clusters chosen on the Veeam
+    backup settings page when ``kind`` is "veeam"."""
     from virtualization.models import VirtualMachine
 
-    from .models import PvePluginSettings
+    from .models import PbsServerConfig, PvePluginSettings
 
     qs = VirtualMachine.objects.all()
     if kind != "veeam":
-        watch_tag = get_plugin_config("backup_watch_tag", "")
         cadence_tag_ids = set()
         for tag_field, _ in PBS_CADENCE_FIELDS:
             cadence_tag_ids |= pbs_cadence_tag_ids(tag_field)
-        if not watch_tag or not cadence_tag_ids:
+        cluster_ids = set()
+        for server in PbsServerConfig.objects.filter(enabled=True):
+            cluster_ids |= server.backup_cluster_ids()
+        if not cadence_tag_ids or not cluster_ids:
             return VirtualMachine.objects.none()
-        qs = qs.filter(tags__name__iexact=watch_tag).filter(tags__pk__in=cadence_tag_ids)
+        qs = qs.filter(tags__pk__in=cadence_tag_ids, cluster_id__in=cluster_ids)
         ignore_tag = get_plugin_config("backup_ignore_tag", "")
         if ignore_tag:
             qs = qs.exclude(tags__name__iexact=ignore_tag)
-    if kind:
-        cluster_ids = list(
-            getattr(PvePluginSettings.load(), f"backup_clusters_{kind}").values_list("pk", flat=True)
-        )
+    if kind == "veeam":
+        cluster_ids = list(PvePluginSettings.load().backup_clusters_veeam.values_list("pk", flat=True))
         if cluster_ids:
             qs = qs.filter(cluster_id__in=cluster_ids)
     return qs.distinct()

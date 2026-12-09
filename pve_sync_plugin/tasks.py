@@ -625,8 +625,9 @@ def _fetch_pbs_latest_snapshot(pbs, info):
 def _apply_pbs_backup_status(backup_records, snapshot_lookup=None, server=None, prune=False):
     """Write PBS backup data into PveBackupStatus Django model records.
 
-    PBS only knows the VMID, and VMIDs repeat across PVE clusters. When several
-    NetBox VMs share the VMID, the VM name stored in the snapshot comment
+    PBS only knows the VMID, and VMIDs repeat across PVE clusters. Only VMs in
+    the clusters ``server`` backs up (backup_clusters; none = all) are
+    candidates. When several still share the VMID, the VM name stored in the snapshot comment
     decides which one the backup belongs to; if that cannot be decided the
     record is left alone rather than credited to the wrong VM.
 
@@ -646,6 +647,8 @@ def _apply_pbs_backup_status(backup_records, snapshot_lookup=None, server=None, 
     updated = 0
     skipped = 0
     ambiguous = []
+    # A backup on this server can only belong to a VM in a cluster it backs up.
+    cluster_ids = server.backup_cluster_ids() if server is not None else set()
 
     for (btype, vmid), info in backup_records.items():
         pve_backup_id = info["pve_backup_id"]
@@ -659,10 +662,13 @@ def _apply_pbs_backup_status(backup_records, snapshot_lookup=None, server=None, 
             .first()
         )
         try:
-            candidates = list(VirtualMachine.objects.filter(custom_field_data__vm_id=int(vmid)))
+            vm_qs = VirtualMachine.objects.filter(custom_field_data__vm_id=int(vmid))
+            if cluster_ids:
+                vm_qs = vm_qs.filter(cluster_id__in=cluster_ids)
+            candidates = list(vm_qs)
         except Exception:
             candidates = []
-        if not candidates and existing:
+        if not candidates and existing and (not cluster_ids or existing.vm.cluster_id in cluster_ids):
             candidates = [existing.vm]
 
         if not candidates:

@@ -38,12 +38,11 @@
       <div class="card mb-3">
         <h5 class="card-header">備份監控</h5>
         <div class="card-body">
-          {% render_field form.backup_watch_tag %}
           {% render_field form.backup_ignore_tag %}
           {% render_field form.sync_failure_alert_count %}
           <div class="small text-muted">
-            監控標籤與忽略標籤只用於 PBS；Veeam 監控所有它有備份的 VM，不看標籤。
-            每日/每週/每月備份標籤請到各
+            忽略標籤只用於 PBS；Veeam 監控所有它有備份的 VM，不看標籤。
+            要檢查的叢集與每日/每週/每月備份標籤請到各
             <a href="{% url 'plugins:pve_sync_plugin:pbsserverconfig_list' %}">PBS 伺服器</a> 的設定頁編輯。
             逾期天數等門檻請到
             <a href="{% url 'plugins:pve_sync_plugin:settings-pbs' %}">PBS 備份設定</a> 或

@@ -64,7 +64,6 @@ def get_plugin_config(key, default=None):
         'discord_bot_token': 'DISCORD_BOT_TOKEN',
         'discord_channel_id': 'DISCORD_CHANNEL_ID',
         'discord_channel_id_backup': 'DISCORD_CHANNEL_ID_BACKUP',
-        'backup_watch_tag': 'BACKUP_WATCH_TAG',
         'backup_ignore_tag': 'BACKUP_IGNORE_TAG',
     }
 
@@ -111,18 +110,21 @@ PBS_CADENCE_FIELDS = (
 )
 
 
-def _pbs_cadence_candidates(tag_field, server=None):
+def _pbs_cadence_candidates(tag_field, server=None, vm=None):
     """(tag_ids, tag_names) pairs for ``tag_field`` to test a VM's tags
     against: one for ``server``'s own selection, or one per enabled PBS
     server's own non-empty selection when ``server`` is None. Kept per-server
     rather than unioned, because a VM must match one *whole* selection (every
     tag in it, not just one) and different servers can pick different tags
-    for the same cadence."""
+    for the same cadence. With ``vm``, servers that do not back up the VM's
+    cluster (PbsServerConfig.backup_clusters) are left out."""
     from .models import PbsServerConfig
 
     servers = [server] if server is not None else PbsServerConfig.objects.filter(enabled=True)
     candidates = []
     for s in servers:
+        if vm is not None and not s.covers_vm(vm):
+            continue
         names = list(getattr(s, tag_field).values_list("name", flat=True))
         if names:
             candidates.append((set(getattr(s, tag_field).values_list("pk", flat=True)), names))
@@ -152,7 +154,7 @@ def pbs_cadence_match(vm, server=None):
     (None, []) if nothing configured matches."""
     vm_tag_ids = set(vm.tags.values_list("pk", flat=True))
     for tag_field, _ in PBS_CADENCE_FIELDS:
-        for tag_ids, names in _pbs_cadence_candidates(tag_field, server=server):
+        for tag_ids, names in _pbs_cadence_candidates(tag_field, server=server, vm=vm):
             if tag_ids.issubset(vm_tag_ids):
                 return tag_field, names
     return None, []

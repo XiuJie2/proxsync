@@ -65,7 +65,7 @@
 - Guest Agent 異常提醒：VM 執行中卻取不到 IP（QEMU Guest Agent 未啟用或未安裝）時透過 Discord 提醒
 - VM 佈建規劃驗證：每次同步自動比對「VM 佈建」規劃中的記錄——VM 是否已建立、QEMU Guest Agent 是否配置好、IP 是否可取得且與規劃一致，全部通過即自動標記規劃記錄為完成，否則持續提醒
 - IP 衝突自動判斷：兩台 VM 設定了相同 IP 時，若雙方都在開機中則無法自動判斷、發 Discord 通知交由人工處理；若一開一關，自動把 IP 歸給開機中的那台
-- 備份逾期提醒：PBS 與 Veeam 各自獨立判斷，互不影響，通知都以 VM 為單位（不針對備份任務發送）。PBS 監控標記了「監控標籤」（Settings 頁可設定，預設 `0N`）且沒有「忽略標籤」（預設 `NO-Backup`）的 VM，PBS 備份超過「PBS Backup Settings」頁設定的天數（預設 7 天）或 PBS 從未備份就提醒；Veeam 不看這兩個標籤，監控所有在 Veeam 備份任務中的 VM（只留有舊還原點、已不在任何任務中的 VM 不檢查），以下任一就是異常：逾期（依備份任務名稱判斷：含 Everyday 為 1 天、含 Everymonth 為 31 天，其他任務用「Veeam Backup Settings」頁的天數，預設 7 天）、最後一次備份失敗（包含任務找不到 VM 而沒有處理，原因取自 Veeam 的 session log）。伺服器頁另外標示超過時間沒執行的任務（Everymonth 任務 32 天），只標示不發通知。兩者都可在各自的設定頁限定監控叢集。PBS 逾期在 PBS 同步後發送、Veeam 異常在 Veeam 同步後發送（PVE 叢集同步不發），透過獨立的 Discord 頻道每台 VM 發一則（PBS 開頭 🟠、Veeam 開頭 🟢）；同一台 VM 20 小時內只提醒一次，但異常內容改變（例如又失敗一次）會馬上再通知；Dashboard 告警區的數字就是會收到提醒的 VM 數
+- 備份逾期提醒：PBS 與 Veeam 各自獨立判斷，互不影響，通知都以 VM 為單位（不針對備份任務發送）。PBS 監控的 VM 由每台 PBS 伺服器各自設定：「備份檢查的叢集」中、同時具備該伺服器每日/每週/每月其中一組全部標籤，且沒有「忽略標籤」（Settings 頁，預設 `NO-Backup`）的 VM，PBS 備份超過「PBS Backup Settings」頁設定的天數（預設 7 天）或 PBS 從未備份就提醒；Veeam 不看這兩個標籤，監控所有在 Veeam 備份任務中的 VM（只留有舊還原點、已不在任何任務中的 VM 不檢查），以下任一就是異常：逾期（依備份任務名稱判斷：含 Everyday 為 1 天、含 Everymonth 為 31 天，其他任務用「Veeam Backup Settings」頁的天數，預設 7 天）、最後一次備份失敗（包含任務找不到 VM 而沒有處理，原因取自 Veeam 的 session log）。伺服器頁另外標示超過時間沒執行的任務（Everymonth 任務 32 天），只標示不發通知。沒選叢集的 PBS 伺服器不檢查任何 VM（備份仍會同步記錄）；有選叢集時，同步也只把備份對應到這些叢集的 VM，VMID 跨叢集重複時才對得準；Veeam 在「Veeam Backup Settings」頁限定監控叢集。PBS 逾期在 PBS 同步後發送、Veeam 異常在 Veeam 同步後發送（PVE 叢集同步不發），透過獨立的 Discord 頻道每台 VM 發一則（PBS 開頭 🟠、Veeam 開頭 🟢）；同一台 VM 20 小時內只提醒一次，但異常內容改變（例如又失敗一次）會馬上再通知；Dashboard 告警區的數字就是會收到提醒的 VM 數
 - 增量同步：透過 SQLite state_db 追蹤變更，避免全量更新
 
 ### 多叢集支援
