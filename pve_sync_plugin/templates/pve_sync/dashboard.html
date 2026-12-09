@@ -126,7 +126,7 @@
   <div class="col-lg-6">
     <div class="card shadow-sm h-100">
       <h5 class="card-header bg-transparent d-flex align-items-center">
-        <i class="mdi mdi-server-network me-2"></i> PVE 叢集
+        <a href="{% url 'plugins:pve_sync_plugin:pveclusterconfig_list' %}" class="text-reset text-decoration-none" title="查看全部（含已停用）"><i class="mdi mdi-server-network me-2"></i> PVE 叢集</a>
         <a href="{% url 'plugins:pve_sync_plugin:pveclusterconfig_add' %}" class="ms-auto btn btn-sm btn-outline-success">
           <i class="mdi mdi-plus-thick"></i> 新增
         </a>
@@ -226,7 +226,7 @@
   <div class="col-lg-6">
     <div class="card shadow-sm h-100">
       <h5 class="card-header bg-transparent d-flex align-items-center">
-        <i class="mdi mdi-database-check me-2"></i> PBS 備份伺服器
+        <a href="{% url 'plugins:pve_sync_plugin:pbsserverconfig_list' %}" class="text-reset text-decoration-none" title="查看全部（含已停用）"><i class="mdi mdi-database-check me-2"></i> PBS 備份伺服器</a>
         <a href="{% url 'plugins:pve_sync_plugin:settings-pbs' %}" class="ms-auto me-2 btn btn-sm btn-outline-secondary" title="PBS 備份設定">
           <i class="mdi mdi-cog-outline"></i> 設定
         </a>
@@ -327,7 +327,7 @@
   <div class="col-12">
     <div class="card shadow-sm">
       <h5 class="card-header bg-transparent d-flex align-items-center">
-        <i class="mdi mdi-shield-sync me-2"></i> Veeam 備份伺服器
+        <a href="{% url 'plugins:pve_sync_plugin:veeamserverconfig_list' %}" class="text-reset text-decoration-none" title="查看全部（含已停用）"><i class="mdi mdi-shield-sync me-2"></i> Veeam 備份伺服器</a>
         <a href="{% url 'plugins:pve_sync_plugin:settings-veeam' %}" class="ms-auto me-2 btn btn-sm btn-outline-secondary" title="Veeam 備份設定">
           <i class="mdi mdi-cog-outline"></i> 設定
         </a>
