@@ -123,7 +123,7 @@
 {# ── PVE Clusters + PBS Servers ── #}
 <div class="row g-3 mb-4">
 
-  <div class="col-lg-7">
+  <div class="col-lg-6">
     <div class="card shadow-sm h-100">
       <h5 class="card-header bg-transparent d-flex align-items-center">
         <i class="mdi mdi-server-network me-2"></i> PVE 叢集
@@ -223,7 +223,7 @@
     </div>
   </div>
 
-  <div class="col-lg-5">
+  <div class="col-lg-6">
     <div class="card shadow-sm h-100">
       <h5 class="card-header bg-transparent d-flex align-items-center">
         <i class="mdi mdi-database-check me-2"></i> PBS 備份伺服器
@@ -252,24 +252,23 @@
             <tr>
               <td>
                 <a href="{{ pbs.get_absolute_url }}" class="fw-semibold">{{ pbs.name }}</a>
-                <div class="text-muted small">{{ pbs.display_host }}</div>
-                <div class="small" title="這台 PBS 負責備份檢查的叢集"><i class="mdi mdi-server-network"></i> {{ pbs.backup_clusters_display }}</div>
                 {% if pbs.netbox_device %}
-                  <div class="small"><a href="{{ pbs.netbox_device.get_absolute_url }}" title="NetBox 設備"><i class="mdi mdi-server"></i> {{ pbs.netbox_device.name }}</a></div>
+                  <a href="{{ pbs.netbox_device.get_absolute_url }}" class="small ms-1" title="NetBox 設備：{{ pbs.netbox_device.name }}"><i class="mdi mdi-server"></i></a>
                 {% endif %}
+                <div class="text-muted small">{{ pbs.display_host }} · <span title="這台 PBS 負責備份檢查的叢集"><i class="mdi mdi-server-network"></i> {{ pbs.backup_clusters_display }}</span></div>
               </td>
               <td class="text-center">
                 <a href="{% url 'plugins:pve_sync_plugin:pbsbackupstatus_list' %}?server_id={{ pbs.pk }}" class="fw-semibold" title="查看此伺服器備份的 VM">{{ pbs.vm_count }}</a>
                 {% if pbs.vm_stale_count %}
-                  <br><a href="{% url 'plugins:pve_sync_plugin:pbsbackupstatus_list' %}?server_id={{ pbs.pk }}&stale=true&monitored=true" class="badge text-bg-warning text-decoration-none" title="{{ pbs.backup_clusters_display }} 中符合每日：{{ pbs.backup_tags_daily_display }} / 每週：{{ pbs.backup_tags_weekly_display }} / 每月：{{ pbs.backup_tags_monthly_display }} 標籤的 VM，在此伺服器上的備份已逾期">
-                    <i class="mdi mdi-alert-circle"></i> {{ pbs.vm_stale_count }} 台逾期
+                  <a href="{% url 'plugins:pve_sync_plugin:pbsbackupstatus_list' %}?server_id={{ pbs.pk }}&stale=true&monitored=true" class="badge text-bg-warning text-decoration-none" title="{{ pbs.backup_clusters_display }} 中符合每日：{{ pbs.backup_tags_daily_display }} / 每週：{{ pbs.backup_tags_weekly_display }} / 每月：{{ pbs.backup_tags_monthly_display }} 標籤的 VM，在此伺服器上的備份已逾期">
+                    <i class="mdi mdi-alert-circle"></i> {{ pbs.vm_stale_count }} 逾期
                   </a>
                 {% elif pbs.vm_count %}
-                  <br><span class="text-success small"><i class="mdi mdi-check-all"></i> 全部正常</span>
+                  <span class="text-success small" title="全部正常"><i class="mdi mdi-check-all"></i></span>
                 {% endif %}
                 {% if pbs.backup_errors %}
-                  <br><a href="{{ pbs.get_absolute_url }}" class="badge text-bg-danger text-decoration-none" title="{{ pbs.backup_errors|join:' / ' }}">
-                    <i class="mdi mdi-database-alert"></i> {{ pbs.backup_errors|length }} 個 datastore 無法讀取
+                  <a href="{{ pbs.get_absolute_url }}" class="badge text-bg-danger text-decoration-none" title="{{ pbs.backup_errors|join:' / ' }}">
+                    <i class="mdi mdi-database-alert"></i> {{ pbs.backup_errors|length }} datastore 無法讀取
                   </a>
                 {% endif %}
               </td>
