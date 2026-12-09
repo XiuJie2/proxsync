@@ -502,11 +502,19 @@ class StateDB:
 
 
 # 便利函数
-def compute_config_hash(vm_config: Dict[str, Any], tags: List[str], network_interfaces: Optional[List[Dict[str, Any]]] = None) -> str:
+DISK_KEY_PREFIXES = ('scsi', 'virtio', 'sata', 'ide', 'efidisk', 'rootfs')
+
+
+def compute_config_hash(vm_config: Dict[str, Any], tags: List[str],
+                        network_interfaces: Optional[List[Dict[str, Any]]] = None,
+                        pool: Optional[str] = None) -> str:
     """
     计算 VM 配置哈希，用于变更检测
 
-    包含: memory, vcpus, ostype, tags, network_interfaces
+    hash 不变时增量同步会跳过该 VM，只修正 device/cluster/status/name，
+    所以「同步到 NetBox 的欄位」都必须包含在这里，否则 PVE 上只改该欄位时永远不会同步。
+    包含: memory, vcpus, ostype, description, tags, network_interfaces,
+    名稱, onboot, agent, machine, 磁碟設定, pool（對應 NetBox role）
     """
     import hashlib
 
@@ -531,7 +539,14 @@ def compute_config_hash(vm_config: Dict[str, Any], tags: List[str], network_inte
         'sockets': vm_config.get('sockets', 1),
         'description': (vm_config.get('description') or '').replace('\r\n', '\n').replace('\r', '\n').strip()[:200].strip(),
         'tags': sorted(tags),  # 排序以确保一致性
-        'networks': net_config  # 添加网络接口配置
+        'networks': net_config,  # 添加网络接口配置
+        # 以下欄位也會寫入 NetBox（name、start_on_boot、custom fields、virtual disks、role）
+        'name': vm_config.get('name') or vm_config.get('hostname', ''),
+        'onboot': vm_config.get('onboot', 0),
+        'agent': str(vm_config.get('agent', '')),
+        'machine': vm_config.get('machine', ''),
+        'disks': {k: str(v) for k, v in vm_config.items() if k.startswith(DISK_KEY_PREFIXES)},
+        'pool': pool or '',
     }
 
     config_str = json.dumps(key_fields, sort_keys=True, ensure_ascii=False)

@@ -1926,12 +1926,13 @@ class OptimizedPVEToNetBoxSync:
         return drifts
 
     def should_sync_vm(self, vm_id: int, vm_config: Dict[str, Any], tags: List[str],
-                       network_interfaces: List[Dict] = None, last_config=None) -> bool:
+                       network_interfaces: List[Dict] = None, last_config=None,
+                       pool: Optional[str] = None) -> bool:
         if not self.sync_config.get('incremental', True):
             return True
         if self.sync_config.get('force_full_sync', False):
             return True
-        current_hash = compute_config_hash(vm_config, tags, network_interfaces)
+        current_hash = compute_config_hash(vm_config, tags, network_interfaces, pool=pool)
         if not self.state_db:
             return True
         if last_config is None:
@@ -2285,7 +2286,7 @@ class OptimizedPVEToNetBoxSync:
             # 解決（PveClusterConfigForm 已禁止兩個 PVE 叢集共用同一個 NetBox 叢集），
             # 而不是在這裡硬改名字。
             if not force and not self.should_sync_vm(int(vm_id), vm_config, tag_names, network_interfaces,
-                                                     last_config=last_config):
+                                                     last_config=last_config, pool=vm_pool):
                 if cached_vm is None:
                     # VM 在 NetBox 中不存在（例如隨節點被連帶刪除），
                     # 但 state_db 仍有舊 hash 導致增量跳過。強制往下完整同步。
@@ -2314,6 +2315,21 @@ class OptimizedPVEToNetBoxSync:
                                 print(f"  ✓ VM {original_vm_name} 電源狀態更新: {current_status} → {status}")
                         except Exception as e:
                             print(f"  ✗ 更新 VM {original_vm_name} 關聯失敗: {e}")
+                    # VM 名稱不在 config hash 內，PVE 上只改名時 hash 不變、會走到這個跳過分支，
+                    # 所以名稱要在這裡另外比對。vm_name 已由 get_unique_vm_name() 處理同叢集撞名。
+                    # 與上面的 fix 分開更新：改名失敗（例如撞名 400）不影響 device/cluster/status 修正。
+                    if cached_vm.name != vm_name:
+                        old_name = cached_vm.name
+                        try:
+                            cached_vm.update({'name': vm_name})
+                            by_name = self.nb_cache['virtual_machines_by_name']
+                            old_key = f"{old_name.lower()}::{cluster['id']}"
+                            if by_name.get(old_key) is cached_vm:
+                                del by_name[old_key]
+                            by_name[f"{vm_name.lower()}::{cluster['id']}"] = cached_vm
+                            print(f"  ✓ VM 名稱更新: {old_name} → {vm_name}")
+                        except Exception as e:
+                            print(f"  ✗ 更新 VM 名稱失敗 {old_name} → {vm_name}: {e}")
                     # MAC/IP 衝突檢查不受增量同步影響：即使 PVE 配置沒變，仍要每次
                     # 重新檢查介面的 MAC/IP 位址，衝突就再次通知，而不是只在第一次配置
                     # 變更時才發現。process_vm_interfaces 本身是冪等的（已存在的 MAC/IP
@@ -2336,9 +2352,13 @@ class OptimizedPVEToNetBoxSync:
                     self.check_agent_ip_missing(vm_id, original_vm_name, vm_type, is_template,
                                                 vm_status, qemu_agent_enabled, cur_ip)
                     self.check_provisioning_plan(vm_id, original_vm_name, vm_type, qemu_agent_enabled, cur_ip)
+                    # IP 常在設定沒變時改變（DHCP / guest agent），會走到這個跳過分支；
+                    # 不在這裡偵測的話，下面的 snapshot 會直接覆蓋舊 IP，變更通知就永遠不會發。
+                    if self.enhanced_mode and cur_ip:
+                        self.detect_ip_change(int(vm_id), original_vm_name, cur_ip, node_name=node_name)
                     if self.state_db:
                         try:
-                            config_hash = compute_config_hash(vm_config, tag_names, network_interfaces)
+                            config_hash = compute_config_hash(vm_config, tag_names, network_interfaces, pool=vm_pool)
                             memory = int(vm_config.get('memory', 0))
                             vcpus_save = int(vm_config.get('vcpus', vcpus))
                             self.state_db.save_vm_config_snapshot(
@@ -2409,10 +2429,12 @@ class OptimizedPVEToNetBoxSync:
                     update_data['tags'] = tag_ids
                 if custom_fields:
                     update_data['custom_fields'] = custom_fields
+                old_name = existing_vm.name  # update() 會改掉 existing_vm.name，先記下舊名
                 existing_vm.update(update_data)
                 vm_obj = existing_vm
-                if existing_vm.name != vm_name:
-                    old_key = f"{existing_vm.name.lower()}::{cluster['id']}"
+                if old_name != vm_name:
+                    print(f"  ✓ VM 名稱更新: {old_name} → {vm_name}")
+                    old_key = f"{old_name.lower()}::{cluster['id']}"
                     if old_key in self.nb_cache['virtual_machines_by_name']:
                         del self.nb_cache['virtual_machines_by_name'][old_key]
                     new_key = f"{vm_name.lower()}::{cluster['id']}"
@@ -2455,7 +2477,7 @@ class OptimizedPVEToNetBoxSync:
             self.check_provisioning_plan(vm_id, original_vm_name, vm_type, qemu_agent_enabled, primary_ip_str)
             print(f"  標籤: {len(tag_ids)}個, 介面: {interface_count}個, 磁碟: {disk_count}個, 大小: {disk_size}MB")
             if self.enhanced_mode and self.state_db:
-                config_hash = compute_config_hash(vm_config, tag_names, network_interfaces)
+                config_hash = compute_config_hash(vm_config, tag_names, network_interfaces, pool=vm_pool)
                 memory = int(vm_config.get('memory', 0))
                 vcpus_save = int(vm_config.get('vcpus', vcpus))
                 self.state_db.save_vm_config_snapshot(
