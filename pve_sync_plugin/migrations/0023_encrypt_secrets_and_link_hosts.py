@@ -83,9 +83,9 @@ def mask_changelog_secrets(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('contenttypes', '__latest__'),
-        ('core', '__latest__'),
-        ('ipam', '__latest__'),
+        ('contenttypes', '0002_remove_content_type_name'),
+        ('core', '0020_owner'),
+        ('ipam', '0086_gfk_indexes'),
         ('pve_sync_plugin', '0022_backup_monitoring_and_secrets'),
     ]
 

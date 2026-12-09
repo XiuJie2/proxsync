@@ -6,8 +6,8 @@ import pve_sync_plugin.fields
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('dcim', '__latest__'),
-        ('virtualization', '__latest__'),
+        ('dcim', '0225_gfk_indexes'),
+        ('virtualization', '0052_gfk_indexes'),
         ('pve_sync_plugin', '0021_veeam'),
     ]
 

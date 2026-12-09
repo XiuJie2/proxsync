@@ -15,7 +15,7 @@ class PveSyncPluginConfig(PluginConfig):
     version = __version__
     base_url = "pve-sync"
     min_version = "4.5.0"
-    max_version = "4.6.99"
+    max_version = "4.7.99"
 
     middleware = []
     queues = ["default"]

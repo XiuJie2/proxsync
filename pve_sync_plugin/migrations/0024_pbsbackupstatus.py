@@ -9,7 +9,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ('extras', '0138_customfieldchoiceset_choice_colors'),
-        ('virtualization', '__latest__'),
+        ('virtualization', '0052_gfk_indexes'),
         ('pve_sync_plugin', '0023_encrypt_secrets_and_link_hosts'),
     ]
 

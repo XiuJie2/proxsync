@@ -11,8 +11,8 @@ class Migration(migrations.Migration):
 
     dependencies = [
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
-        ("dcim", "__latest__"),
-        ("virtualization", "__latest__"),
+        ("dcim", "0225_gfk_indexes"),
+        ("virtualization", "0052_gfk_indexes"),
     ]
 
     operations = [
