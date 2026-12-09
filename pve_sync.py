@@ -1655,7 +1655,7 @@ class OptimizedPVEToNetBoxSync:
             except Exception as exc:
                 print(f"  ⚠️ state_db 歷史清理失敗: {exc}")
 
-    def sync_vm_tasks(self):
+    def sync_vm_tasks(self, netbox_cluster_id=None):
         """從 PVE 各節點抓取 VM 操作記錄（建立/刪除/Clone/遷移）並同步到 NetBox。"""
         import calendar
         import datetime as _dt
@@ -1683,13 +1683,26 @@ class OptimizedPVEToNetBoxSync:
             "qmreboot":   "🔄 VM 重新開機",
         }
 
-        # 從 NetBox cache 建立 vmid → vm_name 對照
+        # vmid → vm_name，只取本叢集的 VM：不同叢集可能有相同 VMID，
+        # 混用會把別的叢集的 VM 名稱套到這裡的操作記錄上。
+        # 先用 NetBox 中屬於本叢集的 VM（含 PVE 上已刪除者），再以 PVE 現況覆蓋。
         vmid_to_name: dict = {}
-        for key, vm in self.nb_cache.get("virtual_machines_by_serial", {}).items():
-            try:
-                vmid_to_name[int(vm.serial)] = vm.name
-            except (ValueError, TypeError, AttributeError):
-                pass
+        if netbox_cluster_id is not None:
+            suffix = f"::{netbox_cluster_id}"
+            for key, vm in self.nb_cache.get("virtual_machines_by_serial", {}).items():
+                if not key.endswith(suffix):
+                    continue
+                try:
+                    vmid_to_name[int(vm.serial)] = vm.name
+                except (ValueError, TypeError, AttributeError):
+                    pass
+        for vms in self.pve_cache.get("vms_by_node", {}).values():
+            for pve_vm in vms:
+                try:
+                    if pve_vm.get("name"):
+                        vmid_to_name[int(pve_vm["vmid"])] = pve_vm["name"]
+                except (KeyError, ValueError, TypeError):
+                    pass
 
         # 只通知最近 2 小時內的操作（避免首次匯入時大量通知）
         notify_cutoff = time.time() - 7200
@@ -2591,7 +2604,7 @@ class OptimizedPVEToNetBoxSync:
             vms_success, success_count, total_count = self.sync_pve_virtual_machines(devices, cluster)
             print("\n同步 VM 操作記錄...")
             try:
-                self.sync_vm_tasks()
+                self.sync_vm_tasks(cluster['id'])
             finally:
                 self._send_deleted_vm_notices()
             self._apply_log_retention()
