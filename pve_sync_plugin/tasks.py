@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from .choices import BackupStatusChoices
 from .models import PveClusterConfig, PveSyncJob, PveWebhookEvent
-from .utils import get_plugin_config, get_threshold, pbs_overdue_days_for_vm
+from .utils import get_plugin_config, get_threshold, pbs_config_scope, pbs_overdue_days_for_vm
 
 logger = logging.getLogger(__name__)
 
@@ -651,6 +651,7 @@ def _fetch_pbs_latest_snapshot(pbs, info):
     return result
 
 
+@pbs_config_scope()
 def _apply_pbs_backup_status(backup_records, snapshot_lookup=None, server=None, prune=False):
     """Write PBS backup data into PveBackupStatus Django model records.
 

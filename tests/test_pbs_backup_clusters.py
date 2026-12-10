@@ -33,8 +33,12 @@ class FakeTags:
     def __init__(self, tags):
         self.tags = tags  # [(pk, name)]
 
-    def values_list(self, field, flat=False):
-        return [pk if field == "pk" else name for pk, name in self.tags]
+    def values_list(self, *fields, flat=False):
+        rows = [tuple(pk if f == "pk" else name for f in fields) for pk, name in self.tags]
+        return [r[0] for r in rows] if flat else rows
+
+    def all(self):
+        return [SimpleNamespace(pk=pk, name=name) for pk, name in self.tags]
 
 
 class FakeServer:
@@ -87,3 +91,27 @@ def test_all_servers_only_use_servers_covering_the_vm(monkeypatch):
     assert utils.pbs_cadence_match(make_vm(20, ON, BETA))[0] == "backup_tags_weekly"
     assert utils.pbs_cadence_match(make_vm(10, ON, BETA)) == (None, [])
 
+
+
+def test_config_scope_reads_server_selection_once(monkeypatch):
+    """Inside pbs_config_scope the enabled servers are listed once, with the
+    same result as outside it."""
+    server = FakeServer(cluster_ids={1}, daily=[ON, ONLINE], weekly=[ON, BETA])
+    server.pk = 7
+    ENABLED_SERVERS[:] = [server]
+    calls = []
+    monkeypatch.setattr(
+        _models.PbsServerConfig.objects, "filter",
+        lambda **kwargs: calls.append(kwargs) or list(ENABLED_SERVERS),
+    )
+    monkeypatch.setattr(utils, "_vm_tag_ids", lambda vm: {t.pk for t in vm.tags.all()})
+    vms = [make_vm(1, ON, ONLINE), make_vm(1, ON, BETA), make_vm(1, ONLINE), make_vm(2, ON, ONLINE)]
+
+    outside = [utils.pbs_cadence_match(vm) for vm in vms]
+    calls.clear()
+    with utils.pbs_config_scope():
+        inside = [utils.pbs_cadence_match(vm) for vm in vms]
+    assert inside == outside
+    assert outside[0][0] == "backup_tags_daily" and outside[1][0] == "backup_tags_weekly"
+    assert outside[2] == (None, []) and outside[3] == (None, [])
+    assert len(calls) == 1

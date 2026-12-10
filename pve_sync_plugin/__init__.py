@@ -17,7 +17,7 @@ class PveSyncPluginConfig(PluginConfig):
     min_version = "4.5.0"
     max_version = "4.7.99"
 
-    middleware = []
+    middleware = ["pve_sync_plugin.middleware.PbsConfigScopeMiddleware"]
     queues = ["default"]
 
     required_settings = []

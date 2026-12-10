@@ -33,6 +33,7 @@ from .utils import (
     get_threshold,
     pbs_cadence_match,
     pbs_cadence_tag_ids,
+    pbs_config_scope,
     send_backup_alert,
 )
 
@@ -124,6 +125,7 @@ def veeam_alert_q(prefix=""):
     return problem & ~Q(**{f"{prefix}in_job": False})
 
 
+@pbs_config_scope()
 def pbs_alert_vms():
     """VMs monitored for PBS whose backup is overdue or missing, one row per
     VM. Matches PveBackupStatus.is_stale (which cadence-scopes via
@@ -132,7 +134,7 @@ def pbs_alert_vms():
     filter across several servers' selections OR'd together."""
     from virtualization.models import VirtualMachine
 
-    candidates = monitored_vms("pbs").select_related("pve_backup_status").prefetch_related("tags")
+    candidates = monitored_vms("pbs").select_related("pve_backup_status")
     matching_ids = [
         vm.pk
         for vm in candidates
@@ -213,6 +215,7 @@ def _send_per_vm(kind, product, items):
     return sent
 
 
+@pbs_config_scope()
 def send_pbs_overdue_alerts():
     """Remind about monitored VMs with an overdue (or no) backup, one message
     per VM. Returns the number of VMs reminded."""

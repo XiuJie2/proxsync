@@ -108,7 +108,7 @@ class DashboardView(PermissionRequiredMixin, View):
         monitored_pbs_vm_ids = set(monitored_vms("pbs").values_list("pk", flat=True))
         pbs_servers = PbsServerConfig.objects.filter(enabled=True).select_related(
             "netbox_site", "netbox_device"
-        ).prefetch_related("backup_statuses__vm__tags")
+        ).prefetch_related("backup_statuses__vm")
         for pbs in pbs_servers:
             statuses = list(pbs.backup_statuses.all())
             pbs.vm_count = len(statuses)

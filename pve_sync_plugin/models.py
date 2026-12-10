@@ -640,7 +640,9 @@ class PbsServerConfig(SecretMaskMixin, NetBoxModel):
     def backup_cluster_ids(self):
         """PKs of the clusters this server checks; empty set = none."""
         if not hasattr(self, "_backup_cluster_ids"):
-            self._backup_cluster_ids = set(self.backup_clusters.values_list("pk", flat=True))
+            from .utils import pbs_server_cluster_ids
+
+            self._backup_cluster_ids = pbs_server_cluster_ids(self)
         return self._backup_cluster_ids
 
     def covers_vm(self, vm):

@@ -3,6 +3,8 @@ PVE Sync Plugin Utilities
 辅助函数
 """
 
+import contextlib
+import contextvars
 import os
 
 from django.core.cache import cache
@@ -113,6 +115,82 @@ PBS_CADENCE_FIELDS = (
 )
 
 
+# Per-call cache of the enabled PBS servers and their cadence tags. Checking
+# hundreds of VMs (Dashboard, backup lists, overdue alerts) would otherwise
+# re-read every server's tags and clusters for each VM — thousands of queries.
+# Only active inside ``pbs_config_scope()``, so config edits apply at once.
+_pbs_scope = contextvars.ContextVar("pve_sync_pbs_scope", default=None)
+
+
+@contextlib.contextmanager
+def pbs_config_scope():
+    """Read the PBS servers' tag/cluster selections once for the block."""
+    if _pbs_scope.get() is not None:  # nested: reuse the outer cache
+        yield
+        return
+    token = _pbs_scope.set({})
+    try:
+        yield
+    finally:
+        _pbs_scope.reset(token)
+
+
+def _enabled_pbs_servers():
+    from .models import PbsServerConfig
+
+    scope = _pbs_scope.get()
+    if scope is None:
+        return list(PbsServerConfig.objects.filter(enabled=True))
+    if "servers" not in scope:
+        scope["servers"] = list(PbsServerConfig.objects.filter(enabled=True))
+    return scope["servers"]
+
+
+def _server_cadence_tags(server, tag_field):
+    """(tag_ids, tag_names) of one server's selection for ``tag_field``,
+    remembered on the server object (one query instead of two per call)."""
+    scope = _pbs_scope.get()
+    # In a scope, shared by every instance of the same server (list rows each
+    # carry their own copy); otherwise kept on the instance.
+    memo = scope.setdefault(("tags", server.pk), {}) if scope is not None else (
+        server.__dict__.setdefault("_cadence_tags", {})
+    )
+    if tag_field not in memo:
+        rows = list(getattr(server, tag_field).values_list("pk", "name"))
+        memo[tag_field] = ({pk for pk, _ in rows}, [name for _, name in rows])
+    return memo[tag_field]
+
+
+def _vm_tag_ids(vm):
+    """Tag PKs of ``vm``. In a scope, every VM's tags are read in one query
+    the first time (cheaper than prefetching tags VM by VM)."""
+    scope = _pbs_scope.get()
+    if scope is None:
+        return {t.pk for t in vm.tags.all()}
+    if "vm_tags" not in scope:
+        from django.contrib.contenttypes.models import ContentType
+        from extras.models import TaggedItem
+        from virtualization.models import VirtualMachine
+
+        ct = ContentType.objects.get_for_model(VirtualMachine)
+        vm_tags = {}
+        for object_id, tag_id in TaggedItem.objects.filter(content_type=ct).values_list("object_id", "tag_id"):
+            vm_tags.setdefault(object_id, set()).add(tag_id)
+        scope["vm_tags"] = vm_tags
+    return scope["vm_tags"].get(vm.pk, set())
+
+
+def pbs_server_cluster_ids(server):
+    """PKs of the clusters ``server`` checks, shared across instances in a scope."""
+    scope = _pbs_scope.get()
+    if scope is None:
+        return set(server.backup_clusters.values_list("pk", flat=True))
+    key = ("clusters", server.pk)
+    if key not in scope:
+        scope[key] = set(server.backup_clusters.values_list("pk", flat=True))
+    return scope[key]
+
+
 def _pbs_cadence_candidates(tag_field, server=None, vm=None):
     """(tag_ids, tag_names) pairs for ``tag_field`` to test a VM's tags
     against: one for ``server``'s own selection, or one per enabled PBS
@@ -121,16 +199,14 @@ def _pbs_cadence_candidates(tag_field, server=None, vm=None):
     tag in it, not just one) and different servers can pick different tags
     for the same cadence. With ``vm``, servers that do not back up the VM's
     cluster (PbsServerConfig.backup_clusters) are left out."""
-    from .models import PbsServerConfig
-
-    servers = [server] if server is not None else PbsServerConfig.objects.filter(enabled=True)
+    servers = [server] if server is not None else _enabled_pbs_servers()
     candidates = []
     for s in servers:
         if vm is not None and not s.covers_vm(vm):
             continue
-        names = list(getattr(s, tag_field).values_list("name", flat=True))
+        tag_ids, names = _server_cadence_tags(s, tag_field)
         if names:
-            candidates.append((set(getattr(s, tag_field).values_list("pk", flat=True)), names))
+            candidates.append((tag_ids, names))
     return candidates
 
 
@@ -155,7 +231,7 @@ def pbs_cadence_match(vm, server=None):
     server's own selection is checked and the first match wins.
     ``tag_names`` are the tags that actually matched, for display in alerts.
     (None, []) if nothing configured matches."""
-    vm_tag_ids = set(vm.tags.values_list("pk", flat=True))
+    vm_tag_ids = _vm_tag_ids(vm)
     for tag_field, _ in PBS_CADENCE_FIELDS:
         for tag_ids, names in _pbs_cadence_candidates(tag_field, server=server, vm=vm):
             if tag_ids.issubset(vm_tag_ids):
