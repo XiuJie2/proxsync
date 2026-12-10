@@ -138,6 +138,9 @@ class Command(BaseCommand):
         discord = config.get("discord", {})
         if discord.get("bot_token"):
             discord["bot_token"] = "***REDACTED***"
+        telegram = config.get("telegram", {})
+        if telegram.get("bot_token"):
+            telegram["bot_token"] = "***REDACTED***"
 
         self.stdout.write(json.dumps(config, indent=2, ensure_ascii=False))
         self.stdout.write(

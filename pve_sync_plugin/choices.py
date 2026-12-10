@@ -76,3 +76,4 @@ class DriftTypeChoices(models.TextChoices):
     VM_RENAMED = "vm_renamed", "VM 更名"
     DISK_CHANGE = "disk_change", "磁碟配置變更"
     DESCRIPTION_CHANGE = "description_change", "描述變更"
+    IP_CONFLICT = "ip_conflict", "IP 衝突"

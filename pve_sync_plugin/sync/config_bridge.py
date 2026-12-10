@@ -28,6 +28,9 @@ _ENV_KEYS = [
     "DISCORD_BOT_TOKEN",
     "DISCORD_CHANNEL_ID",
     "DISCORD_CHANNEL_ID_BACKUP",
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_CHAT_ID",
+    "TELEGRAM_CHAT_ID_BACKUP",
 ]
 
 
@@ -143,6 +146,10 @@ def build_runtime_config_from_db(cluster_name="default"):
         get_plugin_config("discord_bot_token", "")
         and get_plugin_config("discord_channel_id", "")
     )
+    telegram_enabled = notify_on_sync and bool(
+        get_plugin_config("telegram_bot_token", "")
+        and get_plugin_config("telegram_chat_id", "")
+    )
 
     return {
         "clusters": [
@@ -171,6 +178,12 @@ def build_runtime_config_from_db(cluster_name="default"):
             "bot_token": get_plugin_config("discord_bot_token", ""),
             "channel_id": get_plugin_config("discord_channel_id", ""),
             "channel_id_backup": get_plugin_config("discord_channel_id_backup", ""),
+        },
+        "telegram": {
+            "enabled": telegram_enabled,
+            "bot_token": get_plugin_config("telegram_bot_token", ""),
+            "chat_id": get_plugin_config("telegram_chat_id", ""),
+            "chat_id_backup": get_plugin_config("telegram_chat_id_backup", ""),
         },
         "monitoring": {
             "node_offline_alert": True,
@@ -237,6 +250,7 @@ def _apply_runtime_env(config_path, config_data):
     pve = cluster["pve"]
     netbox = cluster["netbox"]
     discord = config_data.get("discord", {})
+    telegram = config_data.get("telegram", {})
 
     os.environ["PVE_API_HOST"] = str(pve.get("host", ""))
     os.environ["PVE_API_USER"] = str(pve.get("user", ""))
@@ -250,6 +264,9 @@ def _apply_runtime_env(config_path, config_data):
     os.environ["DISCORD_BOT_TOKEN"] = str(discord.get("bot_token", ""))
     os.environ["DISCORD_CHANNEL_ID"] = str(discord.get("channel_id", ""))
     os.environ["DISCORD_CHANNEL_ID_BACKUP"] = str(discord.get("channel_id_backup", ""))
+    os.environ["TELEGRAM_BOT_TOKEN"] = str(telegram.get("bot_token", ""))
+    os.environ["TELEGRAM_CHAT_ID"] = str(telegram.get("chat_id", ""))
+    os.environ["TELEGRAM_CHAT_ID_BACKUP"] = str(telegram.get("chat_id_backup", ""))
 
 
 def cleanup_runtime_env():

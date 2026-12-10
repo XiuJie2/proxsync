@@ -1,10 +1,11 @@
 """
 proxsync: 同步 Proxmox VE 到 NetBox
-優化版 - 使用預加載和快取來提高效能，包含 Discord 通知
+優化版 - 使用預加載和快取來提高效能，包含 Discord / Telegram 通知
 增強版 - 支援狀態持久化、節點監控、配置漂移檢測、增量同步
 """
 
 import os
+import re
 import sys
 import time
 import json
@@ -50,6 +51,42 @@ def _html_to_discord_markdown(text: str) -> str:
     content = _re.sub(r"<b>(.*?)</b>", r"**\1**", text, flags=_re.DOTALL)
     content = _re.sub(r"<code>(.*?)</code>", r"`\1`", content, flags=_re.DOTALL)
     return _html.unescape(_re.sub(r"<[^>]+>", "", content))
+
+
+_TELEGRAM_MAX_LEN = 4096
+
+
+def _send_telegram(token: str, chat_id: str, text: str) -> bool:
+    """Send HTML-ish text (plain text plus <b>/<code> tags) to a Telegram chat.
+    If Telegram rejects the markup (e.g. a VM name containing "<" or "&") the
+    message is re-sent as plain text. The request URL holds the bot token, so
+    errors are printed without it."""
+    import html as _html
+    import re as _re
+
+    plain = _html.unescape(_re.sub(r"<[^>]+>", "", text)).strip()
+    attempts = [
+        {'chat_id': chat_id, 'text': text.strip(), 'parse_mode': 'HTML'},
+        {'chat_id': chat_id, 'text': plain},
+    ]
+    if len(text.strip()) > _TELEGRAM_MAX_LEN:
+        attempts = attempts[1:]  # can't cut HTML safely; send plain text
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    response = None
+    for payload in attempts:
+        if len(payload['text']) > _TELEGRAM_MAX_LEN:
+            payload['text'] = payload['text'][:_TELEGRAM_MAX_LEN - 10] + "\n…(截斷)"
+        try:
+            response = requests.post(url, data=payload, timeout=10)
+        except Exception as e:
+            print(f"✗ 發送 Telegram 通知失敗: {type(e).__name__}")
+            return False
+        if response.status_code == 200:
+            return True
+        if response.status_code != 400 or 'parse_mode' not in payload:
+            break
+    print(f"✗ Telegram 通知發送失敗: {response.status_code} {response.text[:200]}")
+    return False
 
 
 def _build_discord_embed(text: str) -> dict:
@@ -147,6 +184,15 @@ class OptimizedPVEToNetBoxSync:
             self.discord_channel_id = os.environ.get('DISCORD_CHANNEL_ID')
             self.discord_channel_id_backup = os.environ.get('DISCORD_CHANNEL_ID_BACKUP') or self.discord_channel_id
 
+        # Telegram 配置（可與 Discord 同時使用，通知兩邊都發）
+        if self.enhanced_mode and self.config:
+            telegram_config = self.config.get_telegram_config() if hasattr(self.config, 'get_telegram_config') else None
+            self.telegram_bot_token = (telegram_config or {}).get('bot_token') or None
+            self.telegram_chat_id = (telegram_config or {}).get('chat_id') or None
+        else:
+            self.telegram_bot_token = os.environ.get('TELEGRAM_BOT_TOKEN') or None
+            self.telegram_chat_id = os.environ.get('TELEGRAM_CHAT_ID') or None
+
         # NetBox 快取
         self.nb_cache = {
             'devices': {},
@@ -181,65 +227,192 @@ class OptimizedPVEToNetBoxSync:
 
         self.error_log = []
 
-    # ---------- Discord ----------
-    # Max Discord messages per sync run; excess are counted and reported in the summary.
-    _MAX_DISCORD_PER_SYNC = 50
+    # ---------- 通知（Discord / Telegram） ----------
+    # Max notifications per sync run; excess are counted and reported in the summary.
+    _MAX_NOTIFY_PER_SYNC = 50
 
-    def send_discord_notification(self, message: str, force: bool = False,
-                                   channel_id: Optional[str] = None) -> bool:
+    def send_notification(self, message: str, force: bool = False) -> bool:
+        """Send ``message`` to every configured channel (Discord and/or
+        Telegram). Returns True when at least one channel accepted it."""
         if not getattr(self, 'notify_on_sync', True):
             return False
-        target_channel_id = channel_id or self.discord_channel_id
-        if not self.discord_bot_token or not target_channel_id:
+        discord_ready = bool(self.discord_bot_token and self.discord_channel_id)
+        telegram_ready = bool(self.telegram_bot_token and self.telegram_chat_id)
+        if not discord_ready and not telegram_ready:
             return False
         # Throttle: cap messages per sync run to avoid flooding on bulk changes.
         # force=True bypasses the cap — used for the end-of-sync summary so a
         # busy run (lots of per-VM alerts already hit the cap) still always
         # ends with a report, instead of the summary itself being silently
         # suppressed along with everything else.
-        sent = getattr(self, '_discord_sent', 0)
-        if not force and sent >= self._MAX_DISCORD_PER_SYNC:
-            self._discord_suppressed = getattr(self, '_discord_suppressed', 0) + 1
+        sent = getattr(self, '_notify_sent', 0)
+        if not force and sent >= self._MAX_NOTIFY_PER_SYNC:
+            self._notify_suppressed = getattr(self, '_notify_suppressed', 0) + 1
             return False
+        delivered = False
+        if discord_ready and self._send_discord(message):
+            delivered = True
+        if telegram_ready and _send_telegram(self.telegram_bot_token, self.telegram_chat_id, message):
+            print("✓ Telegram 通知已發送")
+            delivered = True
+        if delivered:
+            self._notify_sent = sent + 1
+        return delivered
+
+    def _send_discord(self, message: str) -> bool:
         try:
-            url = f"https://discord.com/api/v10/channels/{target_channel_id}/messages"
+            url = f"https://discord.com/api/v10/channels/{self.discord_channel_id}/messages"
             headers = {'Authorization': f'Bot {self.discord_bot_token}'}
             payload = {'embeds': [_build_discord_embed(message)]}
             response = requests.post(url, json=payload, headers=headers, timeout=10)
             if response.status_code == 200:
-                self._discord_sent = sent + 1
                 print(f"✓ Discord 通知已發送")
                 return True
-            else:
-                print(f"✗ Discord 通知發送失敗: {response.status_code} {response.text[:200]}")
-                return False
+            print(f"✗ Discord 通知發送失敗: {response.status_code} {response.text[:200]}")
+            return False
         except Exception as e:
             print(f"✗ 發送 Discord 通知失敗: {e}")
             return False
 
     def log_ip_conflict_error(self, vm_name: str, ip_address: str, error_message: str,
-                              vm_id: Optional[str] = None):
+                              vm_id: Optional[str] = None, iface_name: Optional[str] = None,
+                              holders: Optional[List[Dict[str, str]]] = None):
+        """IP 指派失敗：用白話說明「哪台 VM 要用這個 IP」「NetBox 裡它屬於誰」「該怎麼處理」。"""
+        holders = holders or []
+        other = '、'.join(h['name'] for h in holders) or '未知'
         error_info = {
             'timestamp': time.strftime("%Y-%m-%d %H:%M:%S"),
             'vm_name': vm_name,
-            'ip_address': ip_address,
+            'ip_address': f"{ip_address} ↔ {other}",
             'error': error_message
         }
         self.error_log.append(error_info)
         self.stats['ip_conflict_alerts'] = self.stats.get('ip_conflict_alerts', 0) + 1
-        vm_label = f"{vm_name} (ID: {vm_id})" if vm_id else vm_name
+
+        ip_host = ip_address.split('/')[0]
+        me = '，'.join(p for p in (self.cluster_name, f"VMID {vm_id}" if vm_id else None, iface_name) if p)
+        reason, action = self._ip_error_explain(error_message)
+        if holders:
+            owner_lines = "\n".join(f"NetBox 記錄屬於：{h['text']}" for h in holders)
+            links = "\n".join(f"🔗 {h['url']}" for h in holders if h.get('url'))
+        else:
+            owner_lines = "NetBox 找不到其他使用此 IP 的對象"
+            links = ""
+        # 通知本身已帶發送時間，不另附；未知錯誤才附原始訊息供排查
+        detail = "" if action else f"\n🔍 {self._ip_error_detail(error_message)}"
         message = f"""
-🚨 <b>PVE-NetBox 同步 IP 衝突警告</b>
+🚨 <b>IP 衝突：{ip_host}</b>
 
-📅 時間: {error_info['timestamp']}
-🖥️ 虛擬機: {vm_label}
-🌐 IP 位址: {ip_address}
-❌ 錯誤: {error_message}
-
-⚠️ 需要手動處理
+<b>{vm_name}</b>（{me}）要使用此 IP
+{owner_lines}
+❌ {reason}
+{('👉 ' + action) if action else '👉 確認哪一台的 IP 設錯並修正'}
+{links}{detail}
 """
-        self.send_discord_notification(message)
-        print(f"📧 已發送 IP 衝突通知: {vm_label} - {ip_address}")
+        self.send_notification(message)
+        self._record_ip_conflict(vm_name, vm_id, ip_address, other)
+        print(f"📧 已發送 IP 衝突通知: {vm_name} - {ip_address} ↔ {other}")
+
+    @staticmethod
+    def _ip_error_detail(error_message: str) -> str:
+        """NetBox 400 錯誤只留真正的訊息，例如
+        "... {'assigned_object': ['Cannot reassign ...']}" → "Cannot reassign ..."。"""
+        found = re.findall(r"\[['\"](.+?)['\"]\]", error_message or '')
+        return '；'.join(found) if found else (error_message or '未知錯誤')
+
+    @staticmethod
+    def _ip_error_explain(error_message: str):
+        """回傳（結果, 處理方式）；無法辨識的錯誤處理方式為空字串。"""
+        text = (error_message or '').lower()
+        if 'primary ip' in text:
+            return ("NetBox 未更新：此 IP 是對方的主要 IP，無法自動轉移",
+                    "PVE 設錯就改 PVE；對方已不用此 IP，就到 NetBox 清掉它的 Primary IPv4")
+        if 'duplicate' in text:
+            return ("NetBox 未更新：已有相同 IP 的記錄，不允許重複",
+                    "PVE 設錯就改 PVE；是多餘的舊記錄，就到 NetBox 刪除它")
+        return ("NetBox 未更新此 IP", "")
+
+    def _pve_cluster_label(self, netbox_cluster_name: Optional[str]) -> Optional[str]:
+        """NetBox 叢集名稱 → 對應的 PVE 叢集設定名稱（例如 Proxmox Cluster → 中心PVE叢集），
+        讓通知裡雙方都用同一種叢集名稱；找不到對應時沿用 NetBox 名稱。"""
+        if not netbox_cluster_name:
+            return None
+        labels = getattr(self, '_pve_cluster_labels', None)
+        if labels is None:
+            labels = {}
+            try:
+                from pve_sync_plugin.models import PveClusterConfig
+                for name, nb_name in PveClusterConfig.objects.exclude(netbox_cluster=None) \
+                        .values_list('name', 'netbox_cluster__name'):
+                    labels.setdefault(nb_name, name)
+            except Exception:
+                pass
+            self._pve_cluster_labels = labels
+        return labels.get(netbox_cluster_name, netbox_cluster_name)
+
+    def _nb_ui_url(self, path: str) -> str:
+        base = os.environ.get('NB_API_URL', '').rstrip('/')
+        return f"{base}{path}" if base else path
+
+    def _describe_ip_holders(self, ip_address: str, exclude_type: Optional[str] = None,
+                             exclude_id: Optional[int] = None) -> List[Dict[str, str]]:
+        """NetBox 中目前持有這個 IP（不論前綴長度）的物件，排除本次要指派的介面。
+        回傳 [{'name': 簡稱, 'text': 一行說明}]，查詢失敗回傳空清單。"""
+        host = ip_address.split('/')[0]
+        holders = []
+        try:
+            records = list(self.nb_api.ipam.ip_addresses.filter(address=host))
+        except Exception as e:
+            print(f"      ⚠ 查詢 IP {host} 的擁有者失敗: {e}")
+            return holders
+        for rec in records:
+            obj_type = getattr(rec, 'assigned_object_type', None)
+            obj_id = getattr(rec, 'assigned_object_id', None)
+            if exclude_type and obj_type == exclude_type and obj_id == exclude_id:
+                continue
+            iface = getattr(rec, 'assigned_object', None)
+            iface_name = getattr(iface, 'name', None)
+            vrf = getattr(getattr(rec, 'vrf', None), 'name', None)
+            if obj_type == 'virtualization.vminterface' and getattr(iface, 'virtual_machine', None):
+                nested = iface.virtual_machine
+                cached = self.nb_cache['virtual_machines'].get(nested.id)
+                serial = getattr(cached, 'serial', None)
+                cluster = self._pve_cluster_label(getattr(getattr(cached, 'cluster', None), 'name', None))
+                status = {'active': '開機中', 'offline': '已關機'}.get(
+                    getattr(getattr(cached, 'status', None), 'value', None))
+                name = nested.name
+                desc = [cluster, f"VMID {serial}" if serial else None, iface_name, status]
+                text = f"<b>{name}</b>（{'，'.join(d for d in desc if d)}）"
+            elif obj_type == 'dcim.interface' and getattr(iface, 'device', None):
+                name = iface.device.name
+                text = f"實體主機 <b>{name}</b>（{iface_name}）" if iface_name else f"實體主機 <b>{name}</b>"
+            else:
+                name = f"IP 記錄 #{rec.id}"
+                text = "未綁定機器的 IP 記錄"
+            if vrf:
+                text += f"（VRF {vrf}）"
+            holders.append({'name': name, 'text': text,
+                            'url': self._nb_ui_url(f'/ipam/ip-addresses/{rec.id}/')})
+        return holders
+
+    def _record_ip_conflict(self, vm_name: str, vm_id: Optional[str], ip_address: str, other: str):
+        """寫一筆漂移事件，讓衝突在 NetBox 的漂移事件頁也查得到（同一 VM、同一 IP 一天內只記一次）。"""
+        try:
+            vmid = int(vm_id) if vm_id not in (None, '') else 0
+        except (TypeError, ValueError):
+            vmid = 0
+        try:
+            import datetime as _dt
+            from django.utils import timezone
+            from pve_sync_plugin.models import PveDriftEvent
+            if PveDriftEvent.objects.filter(
+                vmid=vmid, cluster_name=self.cluster_name, drift_type='ip_conflict',
+                new_value=ip_address, created__gte=timezone.now() - _dt.timedelta(days=1),
+            ).exists():
+                return
+        except Exception:
+            pass
+        self._write_drift_event(vm_name, vmid, 'ip_conflict', 'ip', other, ip_address, notified=True)
 
     def log_mac_conflict_error(self, vm_name: str, mac_address: str, error_message: str):
         error_info = {
@@ -259,7 +432,7 @@ class OptimizedPVEToNetBoxSync:
 
 ⚠️ 該網卡的 MAC 位址與另一台已同步的 VM 重複（通常是複製 VM 時未重新產生 MAC）
 """
-        self.send_discord_notification(message)
+        self.send_notification(message)
         print(f"📧 已發送 MAC 衝突通知: {vm_name} - {mac_address}")
 
     def log_vm_sync_error(self, vm_name: str, vm_id: int, error_message: str):
@@ -280,7 +453,7 @@ class OptimizedPVEToNetBoxSync:
 
 ⚠️ 此 VM 本次同步未完成，下次同步會自動重試
 """
-        self.send_discord_notification(message)
+        self.send_notification(message)
         print(f"📧 已發送 VM 同步失敗通知: {vm_name} - {error_message}")
 
     def send_enhanced_summary(self):
@@ -331,12 +504,12 @@ class OptimizedPVEToNetBoxSync:
                 message += f"• {error['vm_name']} - {error['ip_address']}\n"
             if len(self.error_log) > 5:
                 message += f"• ... 還有 {len(self.error_log) - 5} 個錯誤\n"
-        suppressed = getattr(self, '_discord_suppressed', 0)
+        suppressed = getattr(self, '_notify_suppressed', 0)
         if suppressed:
             message += f"\n📵 本輪通知已達上限，{suppressed} 則訊息被壓制（詳見 NetBox 漂移事件記錄）"
         # 最終報告一律強制發送，不受單次同步的通知上限影響 —— 否則變更量大時，
         # 逐台 VM 的告警把額度用完，反而讓使用者連本輪總結都收不到。
-        self.send_discord_notification(message, force=True)
+        self.send_notification(message, force=True)
 
     # ---------- API 連接 ----------
     def connect_pve(self) -> bool:
@@ -530,7 +703,7 @@ class OptimizedPVEToNetBoxSync:
                 for field in missing_fields:
                     print(f"  - {field['name']} ({field['type']})")
                 missing_list = "\n".join([f"- {f['name']}" for f in missing_fields])
-                self.send_discord_notification(
+                self.send_notification(
                     f"⚠️ <b>NetBox Custom Fields 缺失</b>\n\n以下欄位不存在，同步將略過這些欄位：\n\n{missing_list}\n\nNetBox 路徑: Extensions → Custom Fields"
                 )
                 self.custom_fields_created = False
@@ -803,7 +976,9 @@ class OptimizedPVEToNetBoxSync:
                     # 啟用決定歸屬，而不是誰先同步到就直接搶走。
                     if self._should_keep_existing_ip_owner(existing_ip, ip_with_prefix,
                                                            owner_name, vm_running,
-                                                           interface_enabled):
+                                                           interface_enabled,
+                                                           new_owner_id=owner_id,
+                                                           new_iface_name=getattr(interface, 'name', None)):
                         return None
 
                 # 更新已存在的IP
@@ -855,13 +1030,21 @@ class OptimizedPVEToNetBoxSync:
                             owner = dev_info.device.name
                 except Exception:
                     pass
-            self.log_ip_conflict_error(owner, ip_address, error_msg, vm_id=owner_id_resolved)
+            holders = self._describe_ip_holders(
+                ip_address,
+                exclude_type='virtualization.vminterface' if is_vm_interface else 'dcim.interface',
+                exclude_id=getattr(interface, 'id', None),
+            )
+            self.log_ip_conflict_error(owner, ip_address, error_msg, vm_id=owner_id_resolved,
+                                       iface_name=getattr(interface, 'name', None), holders=holders)
             return None
 
     def _should_keep_existing_ip_owner(self, existing_ip, ip_with_prefix: str,
                                        new_owner_name: Optional[str],
                                        new_vm_running: Optional[bool],
-                                       new_interface_enabled: Optional[bool] = None) -> bool:
+                                       new_interface_enabled: Optional[bool] = None,
+                                       new_owner_id: Optional[str] = None,
+                                       new_iface_name: Optional[str] = None) -> bool:
         """兩台 VM 都設定了同一組 IP 時，依雙方「開機狀態 + 網卡是否啟用」決定歸屬。
 
         一台 VM 要能真的在網路上用這個 IP，必須同時滿足：開機中，且用來設定
@@ -880,9 +1063,11 @@ class OptimizedPVEToNetBoxSync:
         old_running = None
         old_iface_enabled = None
         old_vm_cached = None
+        old_iface_name = None
         try:
             old_iface = self.nb_api.virtualization.interfaces.get(existing_ip.assigned_object_id)
             old_iface_enabled = getattr(old_iface, 'enabled', None) if old_iface else None
+            old_iface_name = getattr(old_iface, 'name', None) if old_iface else None
             old_vm = getattr(old_iface, 'virtual_machine', None) if old_iface else None
             if old_vm:
                 old_vm_name = old_vm.name
@@ -904,18 +1089,42 @@ class OptimizedPVEToNetBoxSync:
 
         if old_active is None or new_active is None or (old_active and new_active):
             state = lambda r, e: (
-                '未知' if r is None or e is None
+                '❔ 狀態未知' if r is None or e is None
                 else ('🟢 開機・網卡啟用' if (r and e) else ('🟢 開機・網卡已停用' if r else '🔴 關機'))
             )
+            def where(cluster, vmid, iface):
+                return '，'.join(p for p in (cluster, f"VMID {vmid}" if vmid else None, iface) if p)
+
+            old_where = where(self._pve_cluster_label(getattr(getattr(old_vm_cached, 'cluster', None), 'name', None)),
+                              getattr(old_vm_cached, 'serial', None), old_iface_name)
+            new_where = where(self.cluster_name, new_owner_id, new_iface_name)
+            ip_host = ip_with_prefix.split('/')[0]
+            both_active = bool(old_active and new_active)
+            if both_active:
+                title = f"IP 衝突：{ip_host}（兩台都在使用）"
+                reason = "網路上兩台同時使用此 IP，NetBox 暫時保留給原記錄"
+                action = "到 PVE 改掉其中一台的 IP"
+            else:
+                title = f"IP 衝突：{ip_host}（狀態無法確認）"
+                reason = "無法確認是否兩台都在使用此 IP，NetBox 暫時保留給原記錄"
+                action = "確認兩台是否都在使用此 IP；是的話到 PVE 改掉其中一台的 IP"
             msg = (
-                f"🚨 <b>IP 位址衝突（兩台 VM 設定了相同 IP）</b>\n\n"
-                f"🌐 IP: <code>{ip_with_prefix}</code>\n\n"
-                f"🖥️ {old_vm_name}: {state(old_running, old_iface_enabled)}\n"
-                f"🖥️ {new_owner_name}: {state(new_vm_running, new_interface_enabled)}\n\n"
-                f"⚠️ 無法自動判斷歸屬，請人工確認後手動處理。"
+                f"🚨 <b>{title}</b>\n\n"
+                f"<b>{old_vm_name}</b>（{old_where}）{state(old_running, old_iface_enabled)} ← NetBox 目前記錄\n"
+                f"<b>{new_owner_name}</b>（{new_where}）{state(new_vm_running, new_interface_enabled)}\n"
+                f"❌ {reason}\n"
+                f"👉 {action}\n"
+                f"🔗 {self._nb_ui_url(f'/ipam/ip-addresses/{existing_ip.id}/')}"
             )
-            self.send_discord_notification(msg)
+            self.send_notification(msg)
             self.stats['ip_conflict_alerts'] = self.stats.get('ip_conflict_alerts', 0) + 1
+            self.error_log.append({
+                'timestamp': time.strftime("%Y-%m-%d %H:%M:%S"),
+                'vm_name': new_owner_name,
+                'ip_address': f"{ip_with_prefix} ↔ {old_vm_name}",
+                'error': 'two VMs configured with the same IP',
+            })
+            self._record_ip_conflict(new_owner_name, new_owner_id, ip_with_prefix, old_vm_name)
             return True
 
         if new_active and not old_active:
@@ -1484,7 +1693,7 @@ class OptimizedPVEToNetBoxSync:
             f"📌 節點: <code>{node_name}</code>\n"
             f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}"
         )
-        self.send_discord_notification(new_msg)
+        self.send_notification(new_msg)
         self._write_drift_event(vm_name, vm_id, 'vm_created', 'vmid', '', str(vm_id), notified=True)
 
     def detect_deleted_vms(self, seen_vmids: set, cluster_id: int = None):
@@ -1625,7 +1834,7 @@ class OptimizedPVEToNetBoxSync:
             if vmid in announced:
                 print(f"  ℹ️ VMID {vmid} 的刪除已由操作記錄通知，不重複發送")
                 continue
-            self.send_discord_notification(msg)
+            self.send_notification(msg)
 
     def _apply_log_retention(self):
         """依 PvePluginSettings.log_retention_days 清理過期記錄。"""
@@ -1793,7 +2002,7 @@ class OptimizedPVEToNetBoxSync:
                         f"🔀 叢集: {self.cluster_name}\n"
                         f"📅 時間: {timezone.localtime(start_dt).strftime('%Y-%m-%d %H:%M:%S')}"
                     )
-                    self.send_discord_notification(msg)
+                    self.send_notification(msg)
                     log.notified_telegram = True
                     log.save(update_fields=["notified_telegram"])
 
@@ -1834,7 +2043,7 @@ class OptimizedPVEToNetBoxSync:
                 f"🔀 叢集: {self.cluster_name}\n"
                 f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}"
             )
-            self.send_discord_notification(rename_msg)
+            self.send_notification(rename_msg)
             self._write_drift_event(vm_name, vm_id, 'vm_renamed', 'name', old_name, vm_name, notified=True)
 
         # VM 遷移偵測（節點變更）
@@ -1852,7 +2061,7 @@ class OptimizedPVEToNetBoxSync:
                 f"📤 來源節點: <code>{old_node}</code>\n"
                 f"📥 目標節點: <code>{current_node}</code>"
             )
-            self.send_discord_notification(migration_msg)
+            self.send_notification(migration_msg)
             self._write_drift_event(vm_name, vm_id, 'migration', 'node', old_node, current_node, notified=True)
 
         # 磁碟配置變更偵測
@@ -1885,7 +2094,7 @@ class OptimizedPVEToNetBoxSync:
                     f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
                     f"{detail}"
                 )
-                self.send_discord_notification(disk_msg)
+                self.send_notification(disk_msg)
                 for k, v in added_disks.items():
                     self._write_drift_event(vm_name, vm_id, 'disk_change', k, '', v, notified=True)
                 for k, v in removed_disks.items():
@@ -1909,7 +2118,7 @@ class OptimizedPVEToNetBoxSync:
                 f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
                 f"📄 新描述: <code>{desc_preview}</code>"
             )
-            self.send_discord_notification(desc_msg)
+            self.send_notification(desc_msg)
             self._write_drift_event(vm_name, vm_id, 'description_change', 'description',
                                     old_desc[:200], current_desc[:200], notified=True)
 
@@ -1928,7 +2137,7 @@ class OptimizedPVEToNetBoxSync:
                 f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
                 f"{detail_lines}\n請確認是否為預期變更。"
             )
-            self.send_discord_notification(hw_msg)
+            self.send_notification(hw_msg)
             for drift in drifts:
                 self._write_drift_event(
                     vm_name, vm_id, 'hardware', drift['field'],
@@ -1994,7 +2203,7 @@ class OptimizedPVEToNetBoxSync:
                 f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
                 f"{detail}\n請確認是否為預期變更。"
             )
-            notified = self.send_discord_notification(tag_msg)
+            notified = self.send_notification(tag_msg)
             for c in changes:
                 if c['type'] == 'added':
                     self._write_drift_event(vm_name, vm_id, 'tag_change', 'tags', '', c['tag'], notified=notified)
@@ -2025,7 +2234,7 @@ class OptimizedPVEToNetBoxSync:
             f"🔄 新 IP: <code>{current_ip}</code>\n\n"
             f"請確認是否為預期變更。"
         )
-        self.send_discord_notification(ip_msg)
+        self.send_notification(ip_msg)
         self._write_drift_event(vm_name, vm_id, 'ip_change', 'primary_ip', old_ip, current_ip, notified=True)
 
     def check_agent_ip_missing(self, vm_id: str, vm_name: str, vm_type: str, is_template: bool,
@@ -2055,7 +2264,7 @@ class OptimizedPVEToNetBoxSync:
             f"📅 時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n"
             f"{detail}"
         )
-        self.send_discord_notification(msg)
+        self.send_notification(msg)
         self._write_drift_event(vm_name, int(vm_id), 'agent_ip_missing', 'primary_ip', '', '', notified=True)
 
     def check_provisioning_plan(self, vm_id: str, vm_name: str, vm_type: str,
@@ -2112,7 +2321,7 @@ class OptimizedPVEToNetBoxSync:
                 f"🌐 IP: <code>{ip_str}</code>\n"
                 f"📋 規劃記錄 #{log.pk} 已自動標記為「完成」"
             )
-            self.send_discord_notification(msg)
+            self.send_notification(msg)
             self._write_drift_event(vm_name, vmid_int, 'provisioning_completed', 'status',
                                     'planning', 'completed', notified=True)
         else:
@@ -2125,7 +2334,7 @@ class OptimizedPVEToNetBoxSync:
                 + "\n".join(f"❌ {p}" for p in problems) +
                 f"\n\n📋 規劃記錄 #{log.pk}（狀態維持「規劃中」）"
             )
-            self.send_discord_notification(msg)
+            self.send_notification(msg)
 
     # ---------- 虛擬機處理主邏輯 ----------
     def process_virtual_machine(self, vm_data: Dict, device, cluster: Dict, force: bool = False) -> bool:
@@ -2197,7 +2406,7 @@ class OptimizedPVEToNetBoxSync:
 ❌ 虛擬機應處於開機狀態，請立即檢查。
 """
                 self.stats['power_off_alerts'] += 1
-                self.send_discord_notification(message)
+                self.send_notification(message)
             elif first_tag == '0ff' and vm_status == 'running':
                 operator = self._lookup_operator(int(vm_id), node_name, task_types={"qmstart", "qmreboot"})
                 message = f"""
@@ -2211,7 +2420,7 @@ class OptimizedPVEToNetBoxSync:
 ⚠️ 虛擬機應處於關機狀態，請確認開機原因。
 """
                 self.stats['power_on_alerts'] += 1
-                self.send_discord_notification(message)
+                self.send_notification(message)
 
         # 節點放置檢查：VM 描述 (Notes) 內若標記 "node: <預期節點>" 或
         # "預設放在<預期節點>"，而目前實際所在節點與其不符，則提醒
@@ -2231,7 +2440,7 @@ class OptimizedPVEToNetBoxSync:
                 f"📋 Notes 標記節點: <code>{expected_node}</code>\n\n"
                 f"⚠️ 請確認此 VM 是否應遷回指定節點。"
             )
-            self.send_discord_notification(node_mismatch_msg)
+            self.send_notification(node_mismatch_msg)
             self._write_drift_event(original_vm_name, int(vm_id), 'node_mismatch', 'node',
                                     node_name, expected_node, notified=True)
 
@@ -2578,9 +2787,9 @@ class OptimizedPVEToNetBoxSync:
                 self.notify_on_sync = cfg.notify_on_sync
         except Exception:
             pass
-        # Reset per-sync Discord counters
-        self._discord_sent = 0
-        self._discord_suppressed = 0
+        # Reset per-sync notification counters
+        self._notify_sent = 0
+        self._notify_suppressed = 0
         sync_mode = "增量" if self.sync_config.get('incremental', True) else "全量"
         start_message = f"""
 🔄 <b>PVE-NetBox 同步開始</b>
@@ -2589,7 +2798,7 @@ class OptimizedPVEToNetBoxSync:
 🚀 集群: {self.cluster_name}
 ⏳ 模式: {sync_mode}
 """
-        self.send_discord_notification(start_message)
+        self.send_notification(start_message)
         start_time = time.time()
         self.connect_pve()
         if not self.connect_netbox():
@@ -2634,7 +2843,7 @@ class OptimizedPVEToNetBoxSync:
 ⏱️ 耗時: {elapsed:.2f} 秒
 ❌ 原因: 節點同步失敗
 """
-            self.send_discord_notification(failure_message)
+            self.send_notification(failure_message)
 
     def show_summary(self):
         print("\n" + "="*50)
@@ -2665,8 +2874,8 @@ def main():
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
     required_env_vars = [
         'PVE_API_HOST', 'PVE_API_USER', 'PVE_API_TOKEN', 'PVE_API_SECRET',
-        'NB_API_URL', 'NB_API_TOKEN', 'DISCORD_BOT_TOKEN', 'DISCORD_CHANNEL_ID',
-    ]
+        'NB_API_URL', 'NB_API_TOKEN',
+    ]  # Discord / Telegram 通知設定皆為選填
     missing_vars = [var for var in required_env_vars if var not in os.environ]
     if missing_vars:
         print(f"✗ 缺少必要環境變數: {', '.join(missing_vars)}")

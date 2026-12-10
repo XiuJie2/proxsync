@@ -70,7 +70,7 @@ def make_sync(*vms):
     }.items():
         setattr(sync, name, mock.Mock(return_value=value))
     for name in ('detect_new_vm', 'detect_tag_changes', 'detect_config_drift',
-                 'check_agent_ip_missing', 'check_provisioning_plan', 'send_discord_notification'):
+                 'check_agent_ip_missing', 'check_provisioning_plan', 'send_notification'):
         setattr(sync, name, mock.Mock())
     return sync
 

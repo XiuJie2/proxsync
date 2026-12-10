@@ -64,6 +64,9 @@ def get_plugin_config(key, default=None):
         'discord_bot_token': 'DISCORD_BOT_TOKEN',
         'discord_channel_id': 'DISCORD_CHANNEL_ID',
         'discord_channel_id_backup': 'DISCORD_CHANNEL_ID_BACKUP',
+        'telegram_bot_token': 'TELEGRAM_BOT_TOKEN',
+        'telegram_chat_id': 'TELEGRAM_CHAT_ID',
+        'telegram_chat_id_backup': 'TELEGRAM_CHAT_ID_BACKUP',
         'backup_ignore_tag': 'BACKUP_IGNORE_TAG',
     }
 
@@ -261,29 +264,87 @@ def _build_discord_embed(text):
     return {"title": title, "description": description, "color": color}
 
 
+_TELEGRAM_MAX_LEN = 4096
+
+
+def send_telegram_message(token, chat_id, text):
+    """Send ``text`` (plain text with <b>/<code> tags) to a Telegram chat.
+
+    Sent with HTML parse mode; if Telegram rejects the markup (a VM name with
+    "<" or "&" in it, say) the message is re-sent as plain text, so an odd
+    name never swallows an alert. Returns True when Telegram accepted it.
+    Errors are logged without the URL, which contains the bot token.
+    """
+    import html
+    import logging
+    import re
+
+    import requests
+
+    log = logging.getLogger(__name__)
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    plain = html.unescape(re.sub(r"<[^>]+>", "", text)).strip()
+    attempts = [
+        {"chat_id": chat_id, "text": text.strip(), "parse_mode": "HTML"},
+        {"chat_id": chat_id, "text": plain},
+    ]
+    if len(text.strip()) > _TELEGRAM_MAX_LEN:
+        attempts = attempts[1:]  # can't cut HTML safely; send plain text
+    for payload in attempts:
+        if len(payload["text"]) > _TELEGRAM_MAX_LEN:
+            payload["text"] = payload["text"][: _TELEGRAM_MAX_LEN - 10] + "\n…(截斷)"
+        try:
+            resp = requests.post(url, data=payload, timeout=10)
+        except Exception as exc:
+            log.warning("Telegram alert failed: %s", type(exc).__name__)
+            return False
+        if resp.status_code == 200:
+            return True
+        if resp.status_code != 400 or "parse_mode" not in payload:
+            break
+    log.warning("Telegram alert failed: HTTP %s %s", resp.status_code, resp.text[:200])
+    return False
+
+
 def send_backup_alert(text):
-    """Send a backup-alert message to Discord (falls back to the general
-    channel). Returns True when Discord accepted it, None when Discord is not
-    configured. ``text`` may use the <b>/<code> tags the rest of the plugin
-    builds alert messages with; it's sent as an embed (see _build_discord_embed)."""
+    """Send a backup-alert message to every configured channel: Discord and
+    Telegram, each on its backup channel/chat if set, else the general one.
+
+    Returns True when at least one channel accepted it, None when no channel
+    is configured, False when every configured channel failed. ``text`` may
+    use the <b>/<code> tags the rest of the plugin builds alert messages with.
+    """
     import logging
 
     import requests
 
+    results = []
+
     token = get_plugin_config("discord_bot_token", "")
     channel_id = get_plugin_config("discord_channel_id_backup", "") or get_plugin_config("discord_channel_id", "")
-    if not token or not channel_id:
+    if token and channel_id:
+        ok = False
+        try:
+            resp = requests.post(
+                f"https://discord.com/api/v10/channels/{channel_id}/messages",
+                json={"embeds": [_build_discord_embed(text)]},
+                headers={"Authorization": f"Bot {token}"},
+                timeout=10,
+            )
+            ok = resp.status_code == 200
+            if not ok:
+                logging.getLogger(__name__).warning(
+                    "Discord alert failed: HTTP %s %s", resp.status_code, resp.text[:200]
+                )
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Discord alert failed: %s", exc)
+        results.append(ok)
+
+    tg_token = get_plugin_config("telegram_bot_token", "")
+    tg_chat = get_plugin_config("telegram_chat_id_backup", "") or get_plugin_config("telegram_chat_id", "")
+    if tg_token and tg_chat:
+        results.append(send_telegram_message(tg_token, tg_chat, text))
+
+    if not results:
         return None
-    try:
-        resp = requests.post(
-            f"https://discord.com/api/v10/channels/{channel_id}/messages",
-            json={"embeds": [_build_discord_embed(text)]},
-            headers={"Authorization": f"Bot {token}"},
-            timeout=10,
-        )
-        if resp.status_code == 200:
-            return True
-        logging.getLogger(__name__).warning("Discord alert failed: HTTP %s %s", resp.status_code, resp.text[:200])
-    except Exception as exc:
-        logging.getLogger(__name__).warning("Discord alert failed: %s", exc)
-    return False
+    return any(results)

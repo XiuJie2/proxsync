@@ -97,6 +97,11 @@ class ConfigManager:
                 'bot_token': os.getenv('DISCORD_BOT_TOKEN', ''),
                 'channel_id': os.getenv('DISCORD_CHANNEL_ID', '')
             },
+            'telegram': {
+                'enabled': bool(os.getenv('TELEGRAM_BOT_TOKEN') and os.getenv('TELEGRAM_CHAT_ID')),
+                'bot_token': os.getenv('TELEGRAM_BOT_TOKEN', ''),
+                'chat_id': os.getenv('TELEGRAM_CHAT_ID', '')
+            },
             'monitoring': {
                 'node_offline_alert': True,
                 'config_drift_alert': True,
@@ -153,6 +158,8 @@ class ConfigManager:
             'NB_SITE_NAME': ('clusters', 0, 'settings', 'site_name'),
             'DISCORD_BOT_TOKEN': ('discord', 'bot_token'),
             'DISCORD_CHANNEL_ID': ('discord', 'channel_id'),
+            'TELEGRAM_BOT_TOKEN': ('telegram', 'bot_token'),
+            'TELEGRAM_CHAT_ID': ('telegram', 'chat_id'),
             'WEBHOOK_SECRET': ('webhook', 'secret'),
         }
 
@@ -242,6 +249,13 @@ class ConfigManager:
     def get_cluster_configs(self) -> List[Dict[str, Any]]:
         """获取所有集群配置"""
         return self.get('clusters', [])
+
+    def get_telegram_config(self) -> Optional[Dict[str, Any]]:
+        """获取 Telegram 配置"""
+        telegram_config = self.get('telegram', {})
+        if telegram_config.get('enabled'):
+            return telegram_config
+        return None
 
     def get_discord_config(self) -> Optional[Dict[str, Any]]:
         """获取 Discord 配置"""

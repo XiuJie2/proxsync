@@ -313,13 +313,14 @@ class PveDriftEvent(NetBoxModel):
             "vm_renamed": "info",
             "disk_change": "warning",
             "description_change": "secondary",
+            "ip_conflict": "danger",
         }.get(self.drift_type, "secondary")
 
 
 class PvePluginSettings(SecretMaskMixin, NetBoxModel):
     """Singleton settings editable from the NetBox Web UI."""
 
-    secret_fields = ("netbox_token", "discord_bot_token", "webhook_secret")
+    secret_fields = ("netbox_token", "discord_bot_token", "telegram_bot_token", "webhook_secret")
 
     netbox_url = models.URLField(blank=True)
     netbox_token = models.CharField(max_length=200, blank=True)
@@ -329,6 +330,12 @@ class PvePluginSettings(SecretMaskMixin, NetBoxModel):
     discord_channel_id_backup = models.CharField(
         max_length=100, blank=True,
         help_text="備份異常通知專用頻道（留空則沿用上方的一般通知 Channel ID）",
+    )
+    telegram_bot_token = EncryptedTextField(blank=True, default="")
+    telegram_chat_id = models.CharField(max_length=100, blank=True)
+    telegram_chat_id_backup = models.CharField(
+        max_length=100, blank=True,
+        help_text="備份異常通知專用的 Telegram Chat ID（留空則沿用上方的一般通知 Chat ID）",
     )
     webhook_secret = models.CharField(max_length=200, blank=True)
 
@@ -451,7 +458,7 @@ class PveClusterConfig(SecretMaskMixin, NetBoxModel):
     )
     notify_on_sync = models.BooleanField(
         default=True,
-        help_text="同步時是否發送 Discord 通知（含同步開始/完成、漂移偵測等）",
+        help_text="同步時是否發送 Discord / Telegram 通知（含同步開始/完成、漂移偵測等）",
     )
 
     last_sync = models.DateTimeField(null=True, blank=True)

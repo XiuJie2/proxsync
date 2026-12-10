@@ -46,6 +46,10 @@ class PvePluginSettingsForm(NetBoxModelForm):
         required=False,
         widget=forms.PasswordInput(render_value=True),
     )
+    telegram_bot_token = forms.CharField(
+        required=False,
+        widget=forms.PasswordInput(render_value=True),
+    )
     webhook_secret = forms.CharField(
         required=False,
         widget=forms.PasswordInput(render_value=True),
@@ -59,6 +63,9 @@ class PvePluginSettingsForm(NetBoxModelForm):
             "discord_bot_token",
             "discord_channel_id",
             "discord_channel_id_backup",
+            "telegram_bot_token",
+            "telegram_chat_id",
+            "telegram_chat_id_backup",
             "webhook_secret",
             "backup_ignore_tag",
             "sync_failure_alert_count",
@@ -89,6 +96,18 @@ class PvePluginSettingsForm(NetBoxModelForm):
             "discord_channel_id_backup": (
                 "Dedicated channel ID for backup-overdue alerts (optional). "
                 "Leave blank to route these into the channel ID above instead."
+            ),
+            "telegram_bot_token": (
+                "Telegram bot token for notifications (optional), from @BotFather. "
+                "Sent alongside Discord when both are configured."
+            ),
+            "telegram_chat_id": (
+                "Telegram chat ID for notifications (optional). For a group, add the bot "
+                "to the group; group IDs start with -100."
+            ),
+            "telegram_chat_id_backup": (
+                "Dedicated chat ID for backup-overdue alerts (optional). "
+                "Leave blank to route these into the chat ID above instead."
             ),
             "webhook_secret": "HMAC shared secret for PVE webhook signature verification",
             "backup_ignore_tag": (
