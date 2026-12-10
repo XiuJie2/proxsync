@@ -136,7 +136,14 @@ def pbs_alert_vms():
     matching_ids = [
         vm.pk
         for vm in candidates
-        if (status := getattr(vm, "pve_backup_status", None)) is None or status.is_stale
+        if (
+            status.is_stale
+            if (status := getattr(vm, "pve_backup_status", None)) is not None
+            # Never backed up: monitored_vms is only a prefilter (any one
+            # cadence tag), so check the full tag selection here too — a VM
+            # carrying just "Online" of "0N + Online" is not monitored.
+            else pbs_cadence_match(vm)[0] is not None
+        )
     ]
     return VirtualMachine.objects.filter(pk__in=matching_ids).select_related("cluster", "pve_backup_status")
 
