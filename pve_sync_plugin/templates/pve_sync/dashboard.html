@@ -438,7 +438,7 @@
         <ul class="list-group list-group-flush">
           <li class="list-group-item d-flex justify-content-between align-items-center">
             <span><i class="mdi mdi-backup-restore text-warning me-1"></i> PBS 備份逾期（依各 <a href="{% url 'plugins:pve_sync_plugin:pbsserverconfig_list' %}">PBS 伺服器</a> 設定的叢集與每日/每週/每月標籤：每日 &gt;{{ pbs_overdue_days_daily }} 天 / 每週 &gt;{{ pbs_overdue_days_weekly }} 天 / 每月 &gt;{{ pbs_overdue_days_monthly }} 天，或從未備份） <a href="{% url 'plugins:pve_sync_plugin:settings-pbs' %}" class="text-muted" title="設定逾期天數"><i class="mdi mdi-cog-outline"></i></a></span>
-            <a href="{% url 'plugins:pve_sync_plugin:pvebackupstatus_list' %}?alerting=true" class="badge text-bg-{% if backup_alerts %}warning{% else %}success{% endif %} rounded-pill text-decoration-none">{{ backup_alerts }}</a>
+            <a href="{% if backup_alerts %}{% url 'virtualization:virtualmachine_list' %}?{{ backup_alert_vm_query }}{% else %}{% url 'plugins:pve_sync_plugin:pvebackupstatus_list' %}?alerting=true{% endif %}" title="列出備份逾期或從未備份的 VM" class="badge text-bg-{% if backup_alerts %}warning{% else %}success{% endif %} rounded-pill text-decoration-none">{{ backup_alerts }}</a>
           </li>
           <li class="list-group-item d-flex justify-content-between align-items-center">
             <span><i class="mdi mdi-shield-alert-outline text-warning me-1"></i> Veeam 備份異常（逾期：Everyday &gt;1 天、Everymonth &gt;31 天、其他 &gt;{{ veeam_overdue_days }} 天；或備份失敗。已不在任何任務中的 VM 不檢查） <a href="{% url 'plugins:pve_sync_plugin:settings-veeam' %}" class="text-muted" title="設定逾期天數"><i class="mdi mdi-cog-outline"></i></a></span>

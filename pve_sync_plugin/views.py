@@ -78,7 +78,7 @@ from .tables import (
     VeeamServerConfigTable,
     VmProvisioningLogTable,
 )
-from .backup_alerts import monitored_vms, pbs_alert_count, veeam_alert_count, veeam_alert_q
+from .backup_alerts import monitored_vms, pbs_alert_vms, veeam_alert_count, veeam_alert_q
 from .tasks import enqueue_webhook_event
 from .utils import get_plugin_config, get_threshold
 from .view_helpers import (
@@ -181,7 +181,10 @@ class DashboardView(PermissionRequiredMixin, View):
         # Alerts
         pending_webhooks = PveWebhookEvent.objects.filter(processed=False).count()
         # Only VMs that actually get alerted (monitoring tag, not ignored).
-        backup_alerts = pbs_alert_count()
+        # Link to the VMs themselves: a VM never backed up has no
+        # PveBackupStatus row, so a backup-status list would leave it out.
+        backup_alert_vm_ids = list(pbs_alert_vms().values_list("pk", flat=True))
+        backup_alerts = len(backup_alert_vm_ids)
         veeam_backup_alerts = veeam_alert_count()
         offline_node_list = (
             node_qs.exclude(status="active")
@@ -212,6 +215,7 @@ class DashboardView(PermissionRequiredMixin, View):
             "staged_vms": vm_stats["staged"],
             "pending_webhooks": pending_webhooks,
             "backup_alerts": backup_alerts,
+            "backup_alert_vm_query": "&".join(f"id={pk}" for pk in backup_alert_vm_ids),
             "offline_node_list": offline_node_list,
             "recent_jobs": recent_jobs,
             "webhook_url": webhook_url,
